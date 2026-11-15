@@ -21,11 +21,14 @@ function contentHarness() {
     const timers = new Map();
     const toasts = [];
     const requests = [];
+    const graphqlRequests = [];
+    let githubFetch = async () => ({ status: 201, json: async () => ({}) });
     let listener;
     let timerId = 0;
-    const page = { result: null, article, heading: { textContent: '1. Two Sum', getAttribute: () => '' }, neetcodeResult: null };
+    const page = { result: null, article, heading: { textContent: '1. Two Sum', getAttribute: () => '' }, neetcodeResult: null, question: { title: 'Two Sum', content: '<p>Find two numbers.</p>' } };
     const context = vm.createContext({
         console: { error() {} }, TextEncoder, AbortController, btoa,
+        DOMParser: class { parseFromString() { return { body: article }; } },
         Node: { TEXT_NODE: 3, ELEMENT_NODE: 1 },
         location: { hostname: 'leetcode.com', pathname: '/problems/two-sum/description/' },
         config: { github: { username: 'test', repo_name: 'solutions', token: 'fake', committer_name: 'Test', committer_email: 'test@example.com' } },
@@ -49,21 +52,26 @@ function contentHarness() {
         },
         chrome: { runtime: { onMessage: { addListener(fn) { listener = fn; } } } },
         async fetch(url, options) {
+            if (url === 'https://leetcode.com/graphql/') {
+                graphqlRequests.push(JSON.parse(options.body));
+                return { ok: true, status: 200, json: async () => ({ data: { question: page.question } }) };
+            }
             requests.push({ url, options });
-            return { status: 201, json: async () => ({}) };
+            return githubFetch(url, options);
         }
     });
     vm.runInContext(source('content-script.js'), context);
     context.showToast = message => toasts.push(message);
     return {
-        context, page, requests, toasts, observers, timers,
+        context, page, requests, graphqlRequests, toasts, observers, timers,
+        setGithubFetch(fn) { githubFetch = fn; },
         send: message => listener(message),
         mutate() { for (const observer of [...observers]) observer.callback([]); },
         expire() { for (const callback of [...timers.values()]) callback(); }
     };
 }
 
-test('LeetCode accepted submission uploads captured code and Markdown sequentially', async () => {
+test('LeetCode accepted submission uploads captured code and Markdown sequentially, even with the description panel gone', async () => {
     const h = contentHarness();
     const done = h.send(submission);
     assert.equal(h.requests.length, 0);
@@ -72,6 +80,8 @@ test('LeetCode accepted submission uploads captured code and Markdown sequential
     h.page.result = resultNode('Accepted');
     h.mutate();
     await done;
+    assert.equal(h.graphqlRequests.length, 1);
+    assert.equal(h.graphqlRequests[0].variables.titleSlug, 'two-sum');
     assert.equal(h.requests.length, 2);
     assert.match(h.requests[0].url, /\/leetcode\/two-sum\/\d{4}-\d{2}-\d{2}\/solution\.js$/);
     assert.match(h.requests[1].url, /\/problem\.md$/);
@@ -91,6 +101,7 @@ for (const status of ['Wrong Answer', 'Runtime Error', 'Compile Error', 'Time Li
         h.mutate();
         await done;
         assert.equal(h.requests.length, 0);
+        assert.equal(h.graphqlRequests.length, 0);
         assert.deepEqual(h.toasts, ['Submission not accepted, skipping GitHub sync']);
     });
 }
@@ -148,7 +159,7 @@ test('LeetCode cancels an earlier pending submission when another starts', async
 test('LeetCode navigation and missing description prevent uploads', async () => {
     for (const scenario of ['navigate', 'description']) {
         const h = contentHarness();
-        if (scenario === 'description') h.page.article = null;
+        if (scenario === 'description') h.page.question = null;
         const done = h.send(submission);
         if (scenario === 'navigate') h.context.location.pathname = '/problems/reverse-integer/';
         h.page.result = resultNode('Accepted');
@@ -208,7 +219,7 @@ test('LeetCode reports partial and total GitHub failures', async () => {
     for (const statuses of [[201, 403], [403, 403]]) {
         const h = contentHarness();
         let index = 0;
-        h.context.fetch = async () => ({ status: statuses[index++], json: async () => ({}) });
+        h.setGithubFetch(async () => ({ status: statuses[index++], json: async () => ({}) }));
         const done = h.send(submission);
         h.page.result = resultNode('Accepted');
         h.mutate();

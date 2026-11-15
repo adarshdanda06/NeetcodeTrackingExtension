@@ -413,6 +413,24 @@ function waitForLeetCodeResult(slug, signal, timeoutMs = 15000) {
     });
 }
 
+// Reads the problem from LeetCode's GraphQL API, since LeetCode removes the
+// description from the page while another panel tab, like the result, is open.
+async function fetchLeetCodeProblem(slug) {
+    const response = await fetch('https://leetcode.com/graphql/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            query: 'query problem($titleSlug: String!) { question(titleSlug: $titleSlug) { title content } }',
+            variables: { titleSlug: slug }
+        })
+    });
+    if (!response.ok) throw new Error(`LeetCode GraphQL returned ${response.status}`);
+    const { data } = await response.json();
+    if (!data?.question?.content) throw new Error(`LeetCode GraphQL returned no description for ${slug}`);
+    const body = new DOMParser().parseFromString(data.question.content, 'text/html').body;
+    return formatArticleComponent(data.question.title, body);
+}
+
 let pendingLeetCodeSubmission;
 
 async function handleLeetCodeSubmission(message) {
@@ -423,22 +441,13 @@ async function handleLeetCodeSubmission(message) {
     const controller = new AbortController();
     pendingLeetCodeSubmission = controller;
     try {
-        const resultPromise = waitForLeetCodeResult(message.title, controller.signal);
-        const article = document.querySelector('[data-track-load="description_content"], [data-cy="question-content"]');
-        const heading = document.querySelector('.text-title-large, [data-cy="question-title"]');
-        const title = heading?.textContent.trim().replace(/^\d+\.\s*/, '') || message.title;
-        // The submission view can replace the description panel before judging finishes.
-        const markdown = article?.textContent.trim() ? formatArticleComponent(title, article) : '';
-        const result = await resultPromise;
+        const result = await waitForLeetCodeResult(message.title, controller.signal);
         if (controller.signal.aborted || getLeetCodeProblemSlug() !== message.title) return;
         if (result !== 'Accepted') {
             showToast('Submission not accepted, skipping GitHub sync', '#e74c3c');
             return;
         }
-        if (!markdown) {
-            showToast('Failed to add to GitHub', '#e74c3c');
-            return;
-        }
+        const markdown = await fetchLeetCodeProblem(message.title);
         const { solution, problem } = await addContentToGitHub(message.code, message.title, markdown, message.language, 'leetcode');
         if (!isUploadOk(solution)) {
             showToast('Failed to add to GitHub', '#e74c3c');
