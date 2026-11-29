@@ -506,3 +506,30 @@ test('an in-article title appears once in the generated problem Markdown', async
     assert.equal((markdown.match(/Two Sum/g) || []).length, 1);
     assert.match(markdown, /# \*\*Two Sum\*\*\n\nFind a pair\.\n\n# Examples/);
 });
+
+test('a replacement runtime with the same extension ID installs one new receiver', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const { root } = require('./helpers/extension-harness.cjs');
+    const source = fs.readFileSync(path.join(root, 'content-script.js'), 'utf8');
+    for (const invalidated of [false, true]) {
+        const f = fixture({ ok: true });
+        const oldRuntime = f.context.chrome.runtime;
+        if (invalidated) {
+            oldRuntime.onMessage.removeListener = () => {
+                throw new Error('Invalidated');
+            };
+        }
+        const runtime = { ...oldRuntime, onMessage: event() };
+        f.context.chrome.runtime = runtime;
+        f.evaluate(source);
+        f.evaluate(source);
+        assert.equal(runtime.onMessage.listeners.length, 1);
+        if (!invalidated) assert.equal(oldRuntime.onMessage.listeners.length, 0);
+        let ready;
+        runtime.onMessage.fire({ type: 'PAGE_READY' }, { id: runtime.id }, value => {
+            ready = value;
+        });
+        assert.equal(ready.ready, true);
+    }
+});

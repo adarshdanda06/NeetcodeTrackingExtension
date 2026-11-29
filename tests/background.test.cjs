@@ -489,8 +489,8 @@ test('locked automatic trigger shows feedback without starting extraction', asyn
     await f.request({ type: 'LOCK_VAULT' });
     capture(f, 1, 'one', 'code');
     await release(f, 1);
-    assert.equal(f.sent[0][1].type, 'SAVE_BLOCKED');
-    assert.equal(f.sent[0][1].error.code, 'VAULT_LOCKED');
+    assert.equal(f.sent.at(-1)[1].type, 'SAVE_BLOCKED');
+    assert.equal(f.sent.at(-1)[1].error.code, 'VAULT_LOCKED');
 });
 test('unconfigured toolbar opens settings instead of attempting an upload', async () => {
     const f = backgroundFixture();
@@ -819,5 +819,45 @@ test('ambiguous automatic delivery is not retried and stale-page rejection is no
                 ? ['PAGE_READY', 'CODE_DATA']
                 : ['PAGE_READY', 'CODE_DATA', 'SAVE_BLOCKED'],
         );
+    }
+});
+
+test('locked automatic saves reconnect a disconnected document before showing unlock feedback', async () => {
+    for (const recoveryFails of [false, true]) {
+        const f = backgroundFixture();
+        await configure(f);
+        await f.request({ type: 'LOCK_VAULT' });
+        let connected = false;
+        const events = [];
+        f.chrome.tabs.sendMessage = async (_tab, message, target) => {
+            assert.equal(target.documentId, 'synthetic-problem-document');
+            events.push(message.type);
+            if (!connected) throw new Error('Disconnected');
+            if (message.type === 'PAGE_READY') return { ready: true };
+            assert.equal(message.type, 'SAVE_BLOCKED');
+            assert.equal(message.error.code, 'VAULT_LOCKED');
+            return { accepted: true };
+        };
+        f.chrome.scripting = {
+            executeScript: async spec => {
+                events.push('inject');
+                assert.deepEqual(Array.from(spec.target.documentIds), [
+                    'synthetic-problem-document',
+                ]);
+                assert.equal(spec.world, 'ISOLATED');
+                if (recoveryFails) throw new Error('Browser denied recovery');
+                connected = true;
+            },
+        };
+        capture(f, 7, 'two-sum', 'synthetic code');
+        await release(f, 7);
+        assert.deepEqual(
+            events,
+            recoveryFails
+                ? ['PAGE_READY', 'inject', 'SAVE_BLOCKED']
+                : ['PAGE_READY', 'inject', 'PAGE_READY', 'SAVE_BLOCKED'],
+        );
+        assert.equal(f.calls.length, 0);
+        assert.equal(f.evaluate('uploadTickets.size'), 0);
     }
 });

@@ -16,6 +16,10 @@ function event() {
         addListener(fn) {
             listeners.push(fn);
         },
+        removeListener(fn) {
+            const index = listeners.indexOf(fn);
+            if (index >= 0) listeners.splice(index, 1);
+        },
         fire(...args) {
             return listeners[0]?.(...args);
         },

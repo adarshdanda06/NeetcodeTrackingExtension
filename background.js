@@ -1300,6 +1300,13 @@ chrome.webRequest.onCompleted.addListener(
             if (response?.reason === 'PAGE_CHANGED') return;
             if (response?.accepted !== true) fail('PAGE_UNAVAILABLE');
         } catch (error) {
+            if (
+                ['VAULT_LOCKED', 'NOT_CONFIGURED', 'STORAGE_UNAVAILABLE'].includes(error.publicCode)
+            ) {
+                // An update invalidates receivers as well as the unlocked session.
+                // Recover only the notification path; never extract or upload while blocked.
+                await ensurePageReceiver(tabId, stored.documentId).catch(() => {});
+            }
             await sendToTab(
                 tabId,
                 {

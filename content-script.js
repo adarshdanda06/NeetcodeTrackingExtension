@@ -651,9 +651,16 @@ async function saveManual(message) {
 
 // Only the extension worker may trigger extraction. No credential messages here.
 // Declarative loading and toolbar recovery may both run; install one receiver.
-if (globalThis.__neetcodeTrackingReceiverId !== chrome.runtime.id) {
-    chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-        if (sender.id !== chrome.runtime.id) return false;
+if (globalThis.__neetcodeTrackingReceiver?.runtime !== chrome.runtime) {
+    const runtime = chrome.runtime;
+    const previous = globalThis.__neetcodeTrackingReceiver;
+    try {
+        previous?.runtime.onMessage.removeListener(previous.listener);
+    } catch {
+        // An invalidated runtime may no longer permit listener cleanup.
+    }
+    const listener = (message, sender, sendResponse) => {
+        if (sender.id !== runtime.id) return false;
         if (message.type === 'PAGE_READY') {
             sendResponse?.({ ready: true });
             return false;
@@ -697,6 +704,7 @@ if (globalThis.__neetcodeTrackingReceiverId !== chrome.runtime.id) {
         // Acknowledge delivery separately from the eventual upload result/toast.
         sendResponse?.({ accepted: true });
         return false;
-    });
-    globalThis.__neetcodeTrackingReceiverId = chrome.runtime.id;
+    };
+    runtime.onMessage.addListener(listener);
+    globalThis.__neetcodeTrackingReceiver = { runtime, listener };
 }
