@@ -193,7 +193,9 @@ git diff --check
 
 See the [documentation index](docs/README.md) for implementation and verification details. Compatibility fixtures under `tests/fixtures/` are separate test extensions and do not configure the main extension.
 
-For distribution, include only `manifest.json`, `background.js`, `vault-crypto.js`, `content-script.js`, `options.html`, `options.js`, `options.css`, `icon.png`, and `LICENSE`. Do not package the entire working directory or include credential files.
+For distribution, include only `manifest.json`, `background.js`, `vault-crypto.js`, `content-script.js`, `options.html`, `options.js`, `options.css`, `icon-16.png`, `icon-32.png`, `icon-48.png`, `icon-128.png`, and `LICENSE`. Do not package the entire working directory or include credential files.
+
+The four release icons are square PNGs derived from the existing artwork without stretching. `icon.png` remains the source artwork and is excluded from the release ZIP.
 
 To create the release ZIP on Windows, run:
 

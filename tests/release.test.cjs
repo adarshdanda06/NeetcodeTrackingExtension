@@ -19,7 +19,10 @@ const files = [
     'options.html',
     'options.js',
     'options.css',
-    'icon.png',
+    'icon-16.png',
+    'icon-32.png',
+    'icon-48.png',
+    'icon-128.png',
     'LICENSE',
 ];
 const windowsOnly = { skip: process.platform !== 'win32' };
@@ -116,7 +119,7 @@ test('release packaging rejects file and directory mix-ups', windowsOnly, t => {
         const f = fixture(t);
         let expected;
         if (kind === 'source directory') {
-            const source = path.join(f.root, 'icon.png');
+            const source = path.join(f.root, 'icon-16.png');
             fs.unlinkSync(source);
             fs.mkdirSync(source);
             expected = /Release file must be a regular file/;
@@ -131,4 +134,15 @@ test('release packaging rejects file and directory mix-ups', windowsOnly, t => {
         assert.notEqual(result.status, 0);
         assert.match(result.stderr, expected);
     }
+});
+
+test('release allowlist includes every sized icon and excludes the source artwork', () => {
+    const root = path.join(__dirname, '..');
+    const script = fs.readFileSync(path.join(root, 'scripts/package-release.ps1'), 'utf8');
+    const block = script.match(/\$releaseFiles = @\(([\s\S]*?)\n\)/)[1];
+    const allowlist = Array.from(block.matchAll(/'([^']+)'/g), match => match[1]);
+    assert.deepEqual(allowlist, files);
+    const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
+    for (const icon of Object.values(manifest.icons)) assert.ok(allowlist.includes(icon));
+    assert.equal(allowlist.includes('icon.png'), false);
 });

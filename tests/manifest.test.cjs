@@ -60,3 +60,25 @@ test('minimum Chrome installation policy is consistent without rewriting verifie
     assert.match(options, /verification on Chrome 156 is pending/);
     assert.match(options, /verified on Chrome 157/);
 });
+
+test('each manifest icon is a square PNG at its declared pixel size', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
+    assert.deepEqual(manifest.icons, {
+        16: 'icon-16.png',
+        32: 'icon-32.png',
+        48: 'icon-48.png',
+        128: 'icon-128.png',
+    });
+    const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    let totalBytes = 0;
+    for (const [size, filename] of Object.entries(manifest.icons)) {
+        const png = fs.readFileSync(path.join(root, filename));
+        assert.ok(png.length >= 33, 'PNG must contain its signature and IHDR');
+        assert.deepEqual(png.subarray(0, 8), pngSignature);
+        assert.equal(png.toString('ascii', 12, 16), 'IHDR');
+        assert.equal(png.readUInt32BE(16), Number(size));
+        assert.equal(png.readUInt32BE(20), Number(size));
+        totalBytes += png.length;
+    }
+    assert.ok(totalBytes < 50000, 'Release icons should stay compact');
+});
