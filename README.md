@@ -14,7 +14,7 @@ Version **2.0.0** adds an extension settings page, encrypted GitHub token storag
 
 ## Requirements
 
-- **Google Chrome 157 or newer.**
+- **Google Chrome 156 or newer.** Chrome 156 is the minimum installation version and current compatibility target; end-to-end verification on 156 is pending. See the [browser support policy](docs/verification/2026-11-29-browser-support.md).
 - **A compatible passkey provider** supporting WebAuthn PRF and user verification. Windows Hello PIN has been verified on Chrome 157 for Windows ARM64. Compatibility with other providers and platforms has not been verified.
 - **A GitHub repository with at least one commit** (for example, an initial README) and a fine-grained personal access token restricted to that repository, with **Contents: Read and write** permission.
 

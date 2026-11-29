@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "minimum_chrome_version": "157",
+  "minimum_chrome_version": "156",
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'; form-action 'none'; base-uri 'none'"
   },

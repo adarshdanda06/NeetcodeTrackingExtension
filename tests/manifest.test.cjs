@@ -48,3 +48,15 @@ test('native form fallback cannot put the token into the URL', () => {
     const input = html.match(/<input\b[^>]*id="github-token"[^>]*>/)[0];
     assert.doesNotMatch(input, /\bname\s*=/i);
 });
+
+test('minimum Chrome installation policy is consistent without rewriting verified-provider evidence', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
+    assert.equal(manifest.minimum_chrome_version, '156');
+    const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
+    const options = fs.readFileSync(path.join(root, 'options.html'), 'utf8');
+    assert.match(readme, /Google Chrome 156 or newer/);
+    assert.match(readme, /verification on 156 is pending/);
+    assert.match(options, /Chrome 156 or newer is required/);
+    assert.match(options, /verification on Chrome 156 is pending/);
+    assert.match(options, /verified on Chrome 157/);
+});
