@@ -339,3 +339,76 @@ for (const action of ['handleUnlock', 'handleLock']) {
         assert.equal(worker.persisted.local.githubSettingsV2.committerName, 'Updated name');
     });
 }
+
+test('native credential exceptions never display raw messages during enrollment or unlock', async () => {
+    for (const name of ['InvalidStateError', 'NotSupportedError']) {
+        for (const operation of ['enroll', 'unlock']) {
+            const worker = workerFixture();
+            if (operation === 'unlock') {
+                await configure(worker);
+                await worker.request({ type: 'LOCK_VAULT' });
+            }
+            const native = new DOMException(`Synthetic native detail ${fields.token}`, name);
+            const fail = async () => {
+                throw native;
+            };
+            const f = await optionsFixture({ worker, credentials: { create: fail, get: fail } });
+            if (operation === 'enroll') {
+                f.fill();
+                await f.context.handleSave({ preventDefault() {} });
+            } else {
+                await f.context.handleUnlock();
+            }
+            assert.equal(
+                f.node('settings-status').textContent,
+                'Could not complete this action. Your existing encrypted vault was preserved.',
+            );
+            assert.equal(
+                (await worker.request({ type: 'GET_SETTINGS' })).settings?.isUnlocked ?? false,
+                false,
+            );
+        }
+    }
+});
+
+test('a local exception cannot impersonate a fixed worker error by using its code', async () => {
+    const f = await optionsFixture();
+    const forged = Object.assign(new Error('Synthetic private detail'), {
+        code: 'STORAGE_UNAVAILABLE',
+    });
+    assert.equal(
+        f.context.uiError(forged),
+        'Could not complete this action. Your existing encrypted vault was preserved.',
+    );
+});
+
+test('actual worker errors and transport failures retain their fixed user messages', async () => {
+    const message = 'Settings storage is unavailable. Reload the extension and try again.';
+    const f = await optionsFixture({
+        worker: {
+            request: async () => ({ ok: false, error: { code: 'STORAGE_UNAVAILABLE', message } }),
+        },
+    });
+    assert.equal(f.node('settings-status').textContent, message);
+    for (const response of [
+        null,
+        { ok: false, error: { code: 11, message: 'Synthetic private detail' } },
+    ]) {
+        const malformed = await optionsFixture({ worker: { request: async () => response } });
+        assert.equal(
+            malformed.node('settings-status').textContent,
+            'The extension could not complete this action.',
+        );
+    }
+    const disconnected = await optionsFixture({
+        worker: {
+            request: async () => {
+                throw new DOMException('Synthetic private browser detail', 'InvalidStateError');
+            },
+        },
+    });
+    assert.equal(
+        disconnected.node('settings-status').textContent,
+        'Could not reach the extension. Reload it and reopen settings.',
+    );
+});

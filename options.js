@@ -20,6 +20,8 @@ let formStale = false;
 let uiRevision = 0;
 let busy = false;
 let promptController = null;
+// Only fixed local messages and errors received through the worker response path are trusted.
+const fixedMessageErrors = new WeakSet();
 
 function pack(value) {
     return btoa(Array.from(new Uint8Array(value), byte => String.fromCharCode(byte)).join(''))
@@ -34,23 +36,29 @@ function unpack(value) {
     );
 }
 
+function fixedMessageError(code, message) {
+    const error = { code, message };
+    fixedMessageErrors.add(error);
+    return error;
+}
+
 async function send(message) {
     let result;
     try {
         result = await chrome.runtime.sendMessage(message);
     } catch {
-        throw {
-            code: 'UNAVAILABLE',
-            message: 'Could not reach the extension. Reload it and reopen settings.',
-        };
+        throw fixedMessageError(
+            'UNAVAILABLE',
+            'Could not reach the extension. Reload it and reopen settings.',
+        );
     }
     if (!result?.ok) {
-        throw (
-            result?.error || {
-                code: 'UNAVAILABLE',
-                message: 'The extension could not complete this action.',
-            }
-        );
+        // The worker's publicError is the fixed-message boundary. Native exceptions
+        // thrown by credential/browser APIs never pass through this response path.
+        if (typeof result?.error?.code === 'string' && typeof result.error.message === 'string') {
+            throw fixedMessageError(result.error.code, result.error.message);
+        }
+        throw fixedMessageError('UNAVAILABLE', 'The extension could not complete this action.');
     }
     return result;
 }
@@ -148,8 +156,8 @@ function uiError(error) {
     if (error?.name === 'SecurityError') {
         return 'Chrome rejected this passkey setup. Reopen settings and check that the extension identity has not changed.';
     }
-    // Only worker-generated fixed messages may be displayed; never dump native errors.
-    return error?.code && typeof error.message === 'string'
+    // Display only fixed messages admitted by send(); never dump native errors.
+    return fixedMessageErrors.has(error)
         ? error.message
         : 'Could not complete this action. Your existing encrypted vault was preserved.';
 }

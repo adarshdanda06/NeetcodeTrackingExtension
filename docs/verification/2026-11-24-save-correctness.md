@@ -2,7 +2,7 @@
 
 Started November 24, 2026; reconciled November 29, 2026.
 
-Current automated result: `npm run format`, then `npm run check` — **189 tests: 185 passed, 0 failed, 4 Windows-only packaging tests skipped**. Prettier, ESLint and `git diff --check` passed. No new live browser or Windows packaging verification was performed during the November 29 changes.
+Current automated result: `npm run format`, then `npm run check` — **192 tests: 188 passed, 0 failed, 4 Windows-only packaging tests skipped**. Prettier, ESLint and `git diff --check` passed. No new live browser or Windows packaging verification was performed during the November 29 changes.
 
 ## Recorded live evidence
 
@@ -24,6 +24,7 @@ Checked entries below identify the particular observations recorded on November 
 - Skipped description-only and unchanged-code saves return an explicit unchanged result and display `Already saved, nothing to update.`.
 - Automatic triggers share bounded, document-targeted receiver recovery. A locked/disconnected document is recovered best-effort before the unlock warning; no editor extraction, upload ticket or GitHub request is permitted for that blocked save.
 - Registration is keyed by runtime-object identity, with one receiver per runtime and best-effort cleanup of an invalidated predecessor. Synthetic tests cover replacement runtimes with the same extension ID. Real Chrome reload behavior is still pending.
+- Options trusts fixed messages only from the worker-response path or predefined local transport failures. Native credential exceptions, including numeric-code `InvalidStateError` and `NotSupportedError`, use fixed fallbacks. Enrollment/unlock, forged local codes, malformed replies and transport regressions pass; real provider-failure/browser verification remains pending.
 - Manual route/settings/storage/sender failures use accurate predefined messages. Only configuration/unlock errors offer the settings action. Empty-editor saves show one final result notification.
 - A stale message reaching the content script gets a fixed retry toast. Captures rejected earlier may never reach a receiver. Supported same-problem Question/Submissions transitions can rebind a capture; other route changes and replacement documents remain guarded. Fresh tickets/delivery still bind the exact resulting URL and document.
 - Generated Markdown skips the selected title and preserves other headings. Complete editor capture, nested lists, explicit KaTeX math, language mapping, legacy-folder matching and diagram handling have synthetic coverage.

@@ -24,3 +24,5 @@ The regression is in `tests/content-integration.test.cjs`. This covers a message
 November 29 fixes also add blocked-save notification recovery, runtime-object receiver registration, accurate manual error text, settings actions only for configuration/unlock issues, and one final empty-editor toast. These have automated coverage; live checks are pending.
 
 Final-review ticket follow-up: automatic tickets now carry their submission sequence and are checked during upload preparation and before publication. Synthetic regressions reproduce and prevent an older delayed upload replacing a newer solution. An already-dispatched publication cannot be undone; real overlapping-submission verification remains pending.
+
+Final-review Options follow-up: native exceptions are no longer trusted based on their `code` property. Only fixed messages from the worker response path or locally defined transport failures are tagged for display. Native enrollment/unlock errors, local code impersonation and malformed/transport replies have regression coverage; actual provider-failure/browser verification remains pending.
