@@ -61,7 +61,7 @@ Every successful **Save settings** locks the vault, including changes to your na
 2. Click the extension's toolbar icon.
 3. Wait for **Saved via click**, **Updated via click**, or **Already saved, nothing to update.** on the page.
 
-Toolbar saves read the complete Monaco editor model and its language together, preserving lines and indentation regardless of scrolling. The reader selects the single visible, editable editor and excludes read-only output panels. Later changes to the language selector do not relabel captured code. If the editor cannot be read unambiguously, the save stops with an error instead of uploading partial code. An empty editor saves the problem description only. Files are organized like this:
+Toolbar saves read the complete Monaco editor model and its language together, preserving lines and indentation regardless of scrolling. The reader selects the single visible, editable editor and excludes read-only output panels. Later changes to the language selector do not relabel captured code. If the editor cannot be read unambiguously, the save stops with an error instead of uploading partial code. An empty editor saves the problem description only and shows one final result notification. Files are organized like this:
 
 ```text
 Data Structures & Algorithms/    # or System Design/
@@ -191,15 +191,16 @@ node --check options.js
 git diff --check
 ```
 
-See the [documentation index](docs/README.md) for implementation and verification details. Compatibility fixtures under `tests/fixtures/` are separate test extensions and do not configure the main extension.
+See the [documentation index](docs/README.md) for implementation and verification details, the [reconciled browser checklist](docs/verification/2026-11-24-save-correctness.md) for remaining live checks, and the [draft release notes](docs/releases/2.0.0.md) for current release limitations. Compatibility fixtures under `tests/fixtures/` are separate test extensions and do not configure the main extension.
 
 For distribution, include only `manifest.json`, `background.js`, `vault-crypto.js`, `content-script.js`, `options.html`, `options.js`, `options.css`, `icon-16.png`, `icon-32.png`, `icon-48.png`, `icon-128.png`, and `LICENSE`. Do not package the entire working directory or include credential files.
 
 The four release icons are square PNGs derived from the existing artwork without stretching. `icon.png` remains the source artwork and is excluded from the release ZIP.
 
-To create the release ZIP on Windows, run:
+Windows packaging and its four platform-specific tests remain pending for the current release candidate. To verify and create the release ZIP on Windows, run:
 
 ```powershell
+npm run format
 npm run check
 npm run release
 ```

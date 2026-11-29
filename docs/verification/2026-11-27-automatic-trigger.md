@@ -2,6 +2,8 @@
 
 Date: November 27, 2026.
 
+November 29 reconciliation: individual observed/user-confirmed scenarios are now checked in the [current verification checklist](2026-11-24-save-correctness.md). The sections below retain their original timing and evidence; new recovery, notification, browser-policy and packaging changes have automated evidence only. See the [draft release notes](../releases/2.0.0.md).
+
 ## Report and observed evidence
 
 The user reports manual verification checks 1–4 passed: file accuracy, repeat/update saves, Chrome restart/unlock, and editor panel selection. They then report NeetCode's own sync created commit `28f61dd`, without an extension automatic save. The commit itself has not been inspected.

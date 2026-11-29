@@ -11,7 +11,7 @@ Status: Automated verification passed; current production Chrome/GitHub checks r
 
 ## Automated evidence
 
-`npm run format`, followed by `npm run check`: **125 passed, 0 failed** (November 24 follow-up). The original settings review had 90 passing tests.
+`npm run format`, followed by `npm run check`: **185 tests: 181 passed, 0 failed, 4 Windows-only packaging tests skipped** (November 29 follow-up). The original settings review had 90 passing tests; November 24 had 125.
 
 The current full check includes Prettier validation, ESLint and the Node test suite. `git diff --check` passed. Earlier syntax checks also passed for `background.js`, `vault-crypto.js`, `content-script.js` and `options.js`.
 
@@ -53,18 +53,18 @@ Before production migration, 20 baseline tests passed against the original imple
 - Toolbar clicks outside a NeetCode problem open settings with an explanation. A bounded readiness probe automatically recovers missing receivers by injecting the packaged script in the isolated top frame, using `scripting` and existing NeetCode access. Registration is idempotent; only readiness is retried, never the upload. Failed recovery shows a fixed, actionable error at the top of Options. Recovery, duplicate registration, blocked/locked access and ambiguous delivery have regression coverage.
 - Toolbar messages and upload tickets bind the clicked URL. Navigation invalidates outstanding tickets, and content scripts check the expected URL before extraction and after payload construction. Review identified the navigation race; regressions now cover switching problems during recovery and extraction.
 - Content-script triggers explicitly acknowledge receipt separately from upload completion. A failing regression reproduced the missing acknowledgement; the fix and foreign-sender rejection pass independent review. Live inspection found the reload-tab notice while unlocked; refreshing the existing NeetCode tab restored toolbar saving, with a visible success toast.
-- Minimum Chrome is 157, the verified browser baseline; unsupported PRF never falls back to plaintext storage.
+- Minimum installation Chrome is now 156; verification on that version is pending. Chrome 157 remains the recorded Windows Hello evidence. Unsupported PRF never falls back to plaintext storage. See the [browser policy](2026-11-29-browser-support.md).
 - Existing local secrets and `.gitignore` stay untouched. Changes are organized into local commits; no release archive or store publication was performed. A user-requested production toolbar save was exercised through Chrome.
 
 ## Manual and distribution checks
 
 - The settings HTML/CSS was visually previewed in a local Chrome tab. This is layout evidence only; a file URL does not provide extension runtime APIs.
-- A temporary clean verification directory was populated from this exact allowlist: `manifest.json`, `background.js`, `vault-crypto.js`, `content-script.js`, `options.html`, `options.js`, `options.css`, `icon.png`, `LICENSE`. Enumeration matched all nine files. No config/env/docs/test artifacts were included; no ZIP was created.
+- Historical staging evidence (before the sized-icon change): a temporary clean verification directory was populated from this exact allowlist: `manifest.json`, `background.js`, `vault-crypto.js`, `content-script.js`, `options.html`, `options.js`, `options.css`, `icon.png`, `LICENSE`. Enumeration matched all nine files. No config/env/docs/test artifacts were included; no ZIP was created.
 - User reported the production Options status: "Settings saved. Your token is encrypted on this device." This confirms the main settings Save path; no credential value was provided in chat.
 - User confirmed the connection-test result: "Authentication and repository access verified. Write permission is not verified."
 - Live Chrome inspection showed the production vault unlocked and the toolbar redirect notice asking to reload the NeetCode tab. After refreshing the existing Spiral Matrix tab, clicking the extension displayed "Saved via click" without redirecting. The editor contained starter code. This verifies the worker-reported manual upload success; repository contents were not independently inspected.
-- Still pending on the current implementation: production Chrome restart/unlock, actual page/content-script storage denial, real automatic create/update/no-op saves, and toolbar plus automatic reconnection after extension reload. Earlier compatibility-fixture and manual-save evidence does not complete these checks.
-- Real submission URL transitions must also be checked: any tab URL change or loading event invalidates pending capture/tickets, and page URL matching includes the query string. Automated tests verify rejection; they do not show whether NeetCode changes routes during submission.
+- November 27 evidence records user-confirmed production restart/unlock and manual accuracy/update/panel checks, plus an observed automatic create. These are now individually checked in the [reconciled checklist](2026-11-24-save-correctness.md). They do not certify Chrome 156, subsequent timing/recovery changes, storage isolation or automatic updates/no-ops. Those remain pending.
+- Real submission transitions were observed on November 27 and led to supported same-problem capture rebinding. Loading signals alone revoke tickets without discarding captures; replacement documents remain guarded. Later timing changes and additional navigation cases still need live checks. The [trigger investigation](2026-11-27-automatic-trigger.md) preserves the original evidence.
 - Both trigger paths now use the bounded automatic receiver-recovery helper. This is covered by synthetic browser-boundary tests and has not yet been exercised in live Chrome for the current revision. The extension uses `scripting` plus existing NeetCode host access; `activeTab` was removed.
 - Use the [current browser checklist](2026-11-24-save-correctness.md) to record actual results without treating automated tests as production verification.
 - Never place a real token or PIN in this report, screenshots, test fixtures or chat. User credential entry and PIN prompts remain user-only.
