@@ -2,7 +2,7 @@
 
 Started November 24, 2026; reconciled November 29, 2026.
 
-Current automated result: `npm run format`, then `npm run check` — **185 tests: 181 passed, 0 failed, 4 Windows-only packaging tests skipped**. Prettier, ESLint and `git diff --check` passed. No new live browser or Windows packaging verification was performed during the November 29 changes.
+Current automated result: `npm run format`, then `npm run check` — **189 tests: 185 passed, 0 failed, 4 Windows-only packaging tests skipped**. Prettier, ESLint and `git diff --check` passed. No new live browser or Windows packaging verification was performed during the November 29 changes.
 
 ## Recorded live evidence
 
@@ -17,6 +17,8 @@ Checked entries below identify the particular observations recorded on November 
 - [x] **Submission transition diagnosis:** metadata tracing observed a numeric `submissionIndex` change and Chrome loading signals from same-document History API activity. The failure and subsequent successful automatic create are documented. This verifies the observed sequence, not every possible navigation race.
 
 ## Current automated coverage
+
+- Automatic upload tickets now bind the captured submission sequence. Superseded tickets are rejected before GitHub access; an older in-progress save rechecks across preparation requests and before ref publication. Regressions cover delayed uploads after a newer save, supersession during preparation, tab/manual isolation, failed newer syncs and a newer sync arriving during an already-sent PATCH. A publication already dispatched cannot be recalled or reported as cancelled after it succeeds. Real overlapping-submission verification remains pending.
 
 - Content-dependent synthetic tree hashes exercise identical-tree no-op detection. No commit/ref update is created when nothing changes; missing Markdown still creates a commit.
 - Skipped description-only and unchanged-code saves return an explicit unchanged result and display `Already saved, nothing to update.`.

@@ -78,6 +78,7 @@ const ERROR_MESSAGES = {
     NETWORK_ERROR: 'Could not connect to GitHub. Check your connection.',
     TIMEOUT: 'GitHub did not respond in time. Try again.',
     SETTINGS_CHANGED: 'Settings or lock state changed. Try the action again.',
+    SAVE_SUPERSEDED: 'A newer automatic save replaced this one. This save was cancelled.',
     PAGE_UNAVAILABLE:
         'Could not connect to the NeetCode page. Check that the extension has access to neetcode.io, then try again. Your code has not been changed.',
     PAGE_CHANGED:
@@ -264,12 +265,24 @@ async function getUnlockedSettings() {
     };
 }
 
-async function issueUploadTicket(tabId, pageUrl = null, documentId = null) {
+function checkAutomaticSave(tabId, sequence) {
+    if (sequence !== null && latestSuccessfulSyncByTab.get(tabId) !== sequence) {
+        fail('SAVE_SUPERSEDED');
+    }
+}
+
+async function issueUploadTicket(
+    tabId,
+    pageUrl = null,
+    documentId = null,
+    automaticSequence = null,
+) {
     const revision = settingsRevision;
     const navigation = navigationByTab.get(tabId) || 0;
     const settings = await getUnlockedSettings();
     checkRevision(revision);
     if (navigation !== (navigationByTab.get(tabId) || 0)) fail('PAGE_CHANGED');
+    checkAutomaticSave(tabId, automaticSequence);
     for (const [key, entry] of uploadTickets) {
         if (entry.expires < Date.now()) uploadTickets.delete(key);
     }
@@ -279,6 +292,7 @@ async function issueUploadTicket(tabId, pageUrl = null, documentId = null) {
         tabId,
         pageUrl,
         documentId,
+        automaticSequence,
         revision,
         vaultId: settings.vaultId,
         sessionGeneration: settings.sessionGeneration,
@@ -301,6 +315,8 @@ function consumeUploadTicket(ticket, sender, settings) {
     }
     if (entry.pageUrl && entry.pageUrl !== (sender.tab.url || sender.url)) fail('PAGE_CHANGED');
     if (entry.documentId && entry.documentId !== sender.documentId) fail('PAGE_CHANGED');
+    checkAutomaticSave(entry.tabId, entry.automaticSequence);
+    return entry;
 }
 
 async function beginVaultCeremony(mode, sender, revision) {
@@ -688,16 +704,22 @@ async function uploadProblem(payload, revision, uploadTicket, sender) {
     validateUploadPayload(payload);
     const settings = await getUnlockedSettings();
     checkRevision(revision);
-    consumeUploadTicket(uploadTicket, sender, settings);
+    const ticket = consumeUploadTicket(uploadTicket, sender, settings);
     const repo = repositoryPath(settings);
-    const request = (path, method = 'GET', body, refUpdate = false) =>
-        githubRequest(
+    const request = async (path, method = 'GET', body, refUpdate = false) => {
+        checkRevision(revision);
+        checkAutomaticSave(ticket.tabId, ticket.automaticSequence);
+        const response = await githubRequest(
             settings,
             `${repo}${path}`,
             { method, ...(body ? { body: JSON.stringify(body) } : {}) },
             revision,
             refUpdate,
         );
+        // Recheck across network waits, but do not label an already-published PATCH cancelled.
+        if (method !== 'PATCH') checkAutomaticSave(ticket.tabId, ticket.automaticSequence);
+        return response;
+    };
     const repository = await request('');
     if (repository.status === 404) fail('REPO_NOT_FOUND');
     const branch = repository.data?.default_branch;
@@ -1280,7 +1302,12 @@ chrome.webRequest.onCompleted.addListener(
             if (!pageUrl || stored.navigation !== (navigationByTab.get(tabId) || 0)) {
                 fail('PAGE_CHANGED');
             }
-            const uploadTicket = await issueUploadTicket(tabId, pageUrl, stored.documentId);
+            const uploadTicket = await issueUploadTicket(
+                tabId,
+                pageUrl,
+                stored.documentId,
+                stored.sequence,
+            );
             await ensurePageReceiver(tabId, stored.documentId);
             if (stored.navigation !== (navigationByTab.get(tabId) || 0)) fail('PAGE_CHANGED');
             if (latestSuccessfulSyncByTab.get(tabId) !== stored.sequence) return;

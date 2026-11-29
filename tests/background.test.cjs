@@ -861,3 +861,121 @@ test('locked automatic saves reconnect a disconnected document before showing un
         assert.equal(f.evaluate('uploadTickets.size'), 0);
     }
 });
+
+async function deliveredAutomaticSave(f, tabId, code, requestId) {
+    capture(f, tabId, 'two-sum', code, 'Python');
+    beginSync(f, tabId, requestId);
+    await completeSync(f, tabId, requestId);
+    return f.sent.filter(args => args[0] === tabId && args[1].type === 'CODE_DATA').at(-1)[1];
+}
+
+function capturedUpload(message) {
+    const { payload } = require('./helpers/worker-harness.cjs');
+    return {
+        type: 'UPLOAD_PROBLEM',
+        uploadTicket: message.uploadTicket,
+        payload: {
+            ...payload,
+            files: payload.files.map(file =>
+                file.kind === 'solution' ? { ...file, content: message.code } : file,
+            ),
+        },
+    };
+}
+
+const automaticSender = tabId => ({
+    ...require('./helpers/worker-harness.cjs').problemSender,
+    tab: { id: tabId },
+    documentId: 'synthetic-problem-document',
+});
+
+test('a delayed automatic upload cannot overwrite a newer delivered and saved submission', async () => {
+    const { workerFixture, payload } = require('./helpers/worker-harness.cjs');
+    const { gitRepository } = require('./helpers/git-repository.cjs');
+    const server = gitRepository();
+    const f = workerFixture({ fetch: server.fetch });
+    await configure(f);
+    const older = await deliveredAutomaticSave(f, 7, 'older synthetic code', 'old-sync');
+    const newer = await deliveredAutomaticSave(f, 7, 'newer synthetic code', 'new-sync');
+    assert.equal((await f.request(capturedUpload(newer), automaticSender(7))).ok, true);
+    const calls = f.calls.length;
+    const stale = await f.request(capturedUpload(older), automaticSender(7));
+    assert.equal(stale.ok, false);
+    assert.equal(stale.error.code, 'SAVE_SUPERSEDED');
+    assert.equal(f.calls.length, calls, 'Reject stale tickets before GitHub access');
+    assert.equal(server.publications, 1);
+    assert.equal(server.files[`${payload.category}/${payload.title}/solution.py`], newer.code);
+    assert.equal(
+        (await f.request(capturedUpload(older), automaticSender(7))).error.code,
+        'SETTINGS_CHANGED',
+    );
+});
+
+test('a newer successful sync cancels an older upload before its ref publication', async () => {
+    const { workerFixture, payload } = require('./helpers/worker-harness.cjs');
+    const { gitRepository } = require('./helpers/git-repository.cjs');
+    const server = gitRepository();
+    let newer;
+    const f = workerFixture({
+        fetch: async (url, init) => {
+            const reply = await server.fetch(url, init);
+            if (!newer && url.endsWith('/git/commits') && init.method === 'POST') {
+                newer = await deliveredAutomaticSave(f, 7, 'newer synthetic code', 'new-sync');
+            }
+            return reply;
+        },
+    });
+    await configure(f);
+    const older = await deliveredAutomaticSave(f, 7, 'older synthetic code', 'old-sync');
+    const stale = await f.request(capturedUpload(older), automaticSender(7));
+    assert.equal(stale.error.code, 'SAVE_SUPERSEDED');
+    assert.equal(server.publications, 0);
+    assert.equal(
+        server.writes.some(write => write.method === 'PATCH'),
+        false,
+    );
+    assert.deepEqual(server.files, {});
+    assert.equal((await f.request(capturedUpload(newer), automaticSender(7))).ok, true);
+    assert.equal(server.publications, 1);
+    assert.equal(server.files[`${payload.category}/${payload.title}/solution.py`], newer.code);
+});
+
+test('other tabs, failed syncs and manual saves do not supersede an automatic ticket', async () => {
+    const { payload } = require('./helpers/worker-harness.cjs');
+    const f = backgroundFixture();
+    await configure(f);
+    const firstTab = await deliveredAutomaticSave(f, 7, 'first tab synthetic code', 'first-sync');
+    await deliveredAutomaticSave(f, 8, 'other tab synthetic code', 'other-sync');
+    capture(f, 7, 'two-sum', 'failed newer synthetic code');
+    beginSync(f, 7, 'failed-sync');
+    await completeSync(f, 7, 'failed-sync', 500);
+    assert.equal((await f.request(capturedUpload(firstTab), automaticSender(7))).ok, true);
+    await f.chrome.action.onClicked.fire({ id: 7, url: automaticSender(7).url });
+    const manual = f.sent.at(-1)[1];
+    await deliveredAutomaticSave(f, 7, 'new automatic synthetic code', 'next-sync');
+    const manualUpload = { type: 'UPLOAD_PROBLEM', uploadTicket: manual.uploadTicket, payload };
+    assert.equal((await f.request(manualUpload, automaticSender(7))).ok, true);
+});
+
+test('a newer sync during an already-sent publication does not misreport the published save as cancelled', async () => {
+    const { workerFixture, payload } = require('./helpers/worker-harness.cjs');
+    const { gitRepository } = require('./helpers/git-repository.cjs');
+    const server = gitRepository();
+    let newer;
+    const f = workerFixture({
+        fetch: async (url, init) => {
+            const reply = await server.fetch(url, init);
+            if (!newer && init.method === 'PATCH') {
+                newer = await deliveredAutomaticSave(f, 7, 'newer synthetic code', 'new-sync');
+            }
+            return reply;
+        },
+    });
+    await configure(f);
+    const older = await deliveredAutomaticSave(f, 7, 'older synthetic code', 'old-sync');
+    assert.equal((await f.request(capturedUpload(older), automaticSender(7))).ok, true);
+    assert.equal(server.publications, 1);
+    assert.equal((await f.request(capturedUpload(newer), automaticSender(7))).ok, true);
+    assert.equal(server.publications, 2);
+    assert.equal(server.files[`${payload.category}/${payload.title}/solution.py`], newer.code);
+});

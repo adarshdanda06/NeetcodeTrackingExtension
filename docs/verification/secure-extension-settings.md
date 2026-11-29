@@ -11,7 +11,7 @@ Status: Automated verification passed; current production Chrome/GitHub checks r
 
 ## Automated evidence
 
-`npm run format`, followed by `npm run check`: **185 tests: 181 passed, 0 failed, 4 Windows-only packaging tests skipped** (November 29 follow-up). The original settings review had 90 passing tests; November 24 had 125.
+`npm run format`, followed by `npm run check`: **189 tests: 185 passed, 0 failed, 4 Windows-only packaging tests skipped** (November 29 follow-up). The original settings review had 90 passing tests; November 24 had 125.
 
 The current full check includes Prettier validation, ESLint and the Node test suite. `git diff --check` passed. Earlier syntax checks also passed for `background.js`, `vault-crypto.js`, `content-script.js` and `options.js`.
 
