@@ -533,11 +533,6 @@ async function processAndUpload(
         );
         clearTimeout(deadline);
 
-        // If no code provided, warn but continue
-        if (!code) {
-            showToast('No code found — saving problem only', '#f39c12');
-        }
-
         // Upload everything to GitHub
         const uploadResult = await addContentToGitHub(
             code,
@@ -553,6 +548,11 @@ async function processAndUpload(
 
             if (uploadResult.unchanged) {
                 message = 'Already saved, nothing to update.';
+            } else if (!code.trim()) {
+                message =
+                    source === 'manual'
+                        ? 'Saved problem only via click'
+                        : 'Problem description saved in GitHub';
             } else if (source === 'manual') {
                 message = uploadResult.updated ? 'Updated via click' : 'Saved via click';
             } else {
@@ -630,6 +630,21 @@ async function getCode(pageUrl) {
     return { code: result.code, language: result.language };
 }
 
+function manualFailureMessage(code) {
+    const messages = {
+        PAGE_CHANGED:
+            'The NeetCode page changed before saving. Click the extension again on the problem you want to save.',
+        SETTINGS_CHANGED: 'Settings or lock state changed. Try the action again.',
+        STORAGE_UNAVAILABLE: 'Settings storage is unavailable. Reload the extension and try again.',
+        UNAUTHORIZED: 'This action is not allowed from this page.',
+    };
+    const safeCode = editorFailureCode(code);
+    const message = Object.hasOwn(messages, safeCode)
+        ? messages[safeCode]
+        : 'Could not read the complete editor code. No files were saved. Try again on the problem page.';
+    return `[${safeCode}] ${message}`;
+}
+
 async function saveManual(message) {
     try {
         const snapshot = await getCode(message.pageUrl);
@@ -642,10 +657,7 @@ async function saveManual(message) {
             snapshot.language,
         );
     } catch (error) {
-        showToast(
-            `[${editorFailureCode(error?.code)}] Could not read the complete editor code. No files were saved. Try again on the problem page.`,
-            '#e74c3c',
-        );
+        showToast(manualFailureMessage(error?.code), '#e74c3c');
     }
 }
 
@@ -665,11 +677,12 @@ if (globalThis.__neetcodeTrackingReceiver?.runtime !== chrome.runtime) {
             sendResponse?.({ ready: true });
             return false;
         } else if (message.type === 'SAVE_BLOCKED') {
+            const actionable = ['NOT_CONFIGURED', 'VAULT_LOCKED'].includes(message.error?.code);
             showToast(
-                message.error?.message || 'Open settings before saving.',
+                message.error?.message || 'Could not save this problem.',
                 '#e74c3c',
-                10000,
-                () => chrome.runtime.sendMessage({ type: 'OPEN_SETTINGS' }),
+                actionable ? 10000 : 3000,
+                actionable ? () => chrome.runtime.sendMessage({ type: 'OPEN_SETTINGS' }) : null,
             );
         } else if (
             message.type === 'CODE_DATA' &&

@@ -150,14 +150,15 @@ test('blocked trigger shows settings action without starting DOM extraction', ()
     assert.equal(f.context.toasts[0].message, 'Unlock before saving.');
     assert.equal(f.messages.length, 0);
 });
-test('blank code saves only problem and retains its warning', async () => {
+test('blank code saves only problem and shows one final notification', async () => {
     const f = fixture({ ok: true });
     await f.context.processAndUpload('', 'manual');
     assert.deepEqual(
         Array.from(f.messages[0].payload.files, x => x.kind),
         ['problem'],
     );
-    assert.match(f.context.toasts[0].message, /No code found/);
+    assert.equal(f.context.toasts.length, 1);
+    assert.equal(f.context.toasts[0].message, 'Saved problem only via click');
 });
 test('locked upload offers settings action and does not report success or replay', async () => {
     const f = fixture({
@@ -531,5 +532,76 @@ test('a replacement runtime with the same extension ID installs one new receiver
             ready = value;
         });
         assert.equal(ready.ready, true);
+    }
+});
+
+test('manual route and storage failures use the worker fixed messages instead of editor advice', async () => {
+    const { workerFixture } = require('./helpers/worker-harness.cjs');
+    const worker = workerFixture();
+    for (const code of [
+        'PAGE_CHANGED',
+        'SETTINGS_CHANGED',
+        'STORAGE_UNAVAILABLE',
+        'UNAUTHORIZED',
+    ]) {
+        const f = fixture({ ok: false, error: { code, message: 'private untrusted details' } });
+        await f.context.saveManual({ pageUrl: f.context.location.href });
+        assert.equal(
+            f.context.toasts[0].message,
+            `[${code}] ${worker.evaluate(`ERROR_MESSAGES.${code}`)}`,
+        );
+        assert.equal(f.context.toasts.length, 1);
+        assert.equal(
+            f.messages.some(message => message.type === 'UPLOAD_PROBLEM'),
+            false,
+        );
+    }
+});
+
+test('automatic blocked-save notifications offer settings only for configuration or unlock failures', () => {
+    for (const code of [
+        'VAULT_LOCKED',
+        'NOT_CONFIGURED',
+        'PAGE_CHANGED',
+        'NETWORK_ERROR',
+        'STORAGE_UNAVAILABLE',
+    ]) {
+        const f = fixture({ ok: true });
+        f.context.chrome.runtime.onMessage.fire(
+            { type: 'SAVE_BLOCKED', error: { code, message: 'Fixed test message' } },
+            { id: 'extension' },
+        );
+        const actionable = ['VAULT_LOCKED', 'NOT_CONFIGURED'].includes(code);
+        assert.equal(typeof f.context.toasts[0].action === 'function', actionable);
+    }
+});
+
+test('empty-editor success, no-op and failure each produce one result toast', async () => {
+    for (const source of ['manual', 'auto']) {
+        for (const response of [
+            { ok: true },
+            { ok: true, unchanged: true },
+            {
+                ok: false,
+                error: {
+                    code: 'NETWORK_ERROR',
+                    message: 'Could not connect to GitHub. Check your connection.',
+                },
+            },
+        ]) {
+            const f = fixture(response);
+            await f.context.processAndUpload('   ', source);
+            assert.equal(f.context.toasts.length, 1);
+            if (response.unchanged) {
+                assert.equal(f.context.toasts[0].message, 'Already saved, nothing to update.');
+            } else if (!response.ok) {
+                assert.equal(f.context.toasts[0].message, response.error.message);
+            } else {
+                assert.match(
+                    f.context.toasts[0].message,
+                    source === 'manual' ? /Saved problem only/ : /Problem description saved/,
+                );
+            }
+        }
     }
 });
