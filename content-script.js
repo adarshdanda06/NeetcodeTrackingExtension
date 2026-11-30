@@ -302,6 +302,17 @@ function formatArticleComponent(title, articleComponent, titleHeading = null) {
 
     let markdown = `# **${title}**\n\n`;
 
+    // Keep actual whitespace boundaries inside wrappers, including intentional adjacency.
+    function processInlineChildren(node) {
+        return Array.from(node.childNodes)
+            .map(child =>
+                child.nodeType === Node.TEXT_NODE
+                    ? child.textContent.replace(/\s+/g, ' ')
+                    : processNode(child),
+            )
+            .join('');
+    }
+
     function processNode(node) {
         // The selected title is already emitted above, even when nested inside the article.
         if (node === titleHeading) return '';
@@ -328,11 +339,7 @@ function formatArticleComponent(title, articleComponent, titleHeading = null) {
                     }
 
                     // normal span fallback
-                    let spanContent = '';
-                    for (const child of node.childNodes) {
-                        spanContent += processNode(child);
-                    }
-                    return spanContent;
+                    return processInlineChildren(node);
                 }
 
                 case 'p': {
@@ -349,11 +356,7 @@ function formatArticleComponent(title, articleComponent, titleHeading = null) {
                             return '```\n' + codeElement.textContent + '\n```\n\n';
                         }
                     }
-                    let divContent = '';
-                    for (const child of node.childNodes) {
-                        divContent += processNode(child);
-                    }
-                    return divContent;
+                    return processInlineChildren(node);
                 }
 
                 case 'ul':
@@ -429,11 +432,15 @@ function formatArticleComponent(title, articleComponent, titleHeading = null) {
 
                 case 'strong':
                 case 'b':
-                    return '**' + Array.from(node.childNodes).map(processNode).join('') + '**';
-
                 case 'em':
-                case 'i':
-                    return '*' + Array.from(node.childNodes).map(processNode).join('') + '*';
+                case 'i': {
+                    const marker = ['strong', 'b'].includes(tagName) ? '**' : '*';
+                    // Markdown emphasis cannot start or end with whitespace.
+                    return processInlineChildren(node).replace(
+                        /\S(?:[\s\S]*\S)?/,
+                        content => marker + content + marker,
+                    );
+                }
 
                 case 'code':
                     if (
@@ -459,11 +466,7 @@ function formatArticleComponent(title, articleComponent, titleHeading = null) {
                 }
 
                 default: {
-                    let content = '';
-                    for (const child of node.childNodes) {
-                        content += processNode(child);
-                    }
-                    return content;
+                    return processInlineChildren(node);
                 }
             }
         }

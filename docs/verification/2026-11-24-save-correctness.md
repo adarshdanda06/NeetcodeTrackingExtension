@@ -6,6 +6,8 @@ Current automated result: `npm run format`, then `npm run check` — **192 tests
 
 ## Recorded live evidence
 
+- [x] **Slash-containing default branch:** the user confirmed on November 30 that a live save to a slash-containing default branch worked on November 29. This records the user-reported result.
+
 Checked entries below identify the particular observations recorded on November 27. They do not certify later code changes, a new Chrome version or every related scenario. The [automatic-trigger investigation](2026-11-27-automatic-trigger.md) and [Monaco-adapter notes](2026-11-27-monaco-adapter.md) preserve the original details.
 
 - [x] **Manual file accuracy:** user reported passing the file-accuracy check on November 27. This is user-confirmed evidence, not a new independent inspection.
@@ -43,7 +45,6 @@ Record the actual extension commit, Chrome/OS/provider versions, pass/fail and o
 - [ ] **Page and content-script storage isolation:** verify ordinary page code cannot access the extension's credential storage and isolated content-script local/session requests are denied, including after worker restart. Record only pass/fail, never returned values. Mocked access-level calls are not proof of Chrome enforcement.
 - [ ] **Current submission routes:** verify supported numeric history-index transitions still save on the current revision. Check question/history paths, other query changes, fragments and actual document reloads; unrelated changes must cancel safely. Same-document loading alone now revokes tickets but preserves captures. Do not restore the obsolete rule that all loading signals discard submissions.
 - [ ] **Long/scrolled code, Markdown and diagrams:** save a long synthetic Python solution after scrolling, inspect off-screen lines and indentation, and verify one Markdown title plus any diagrams. Use new/disposable Markdown because existing files are preserved. The earlier 21-line reader observation and user file-accuracy report do not establish this entire scenario.
-- [ ] **Slash-containing default branch:** save to an initialized disposable repository with default branch `solutions/practice`. Verify both lookup and non-forced publication. Current code encodes each segment separately, preserving the documented `heads/solutions/practice` form; live verification is pending.
 - [ ] **System Design category:** save a real System Design problem and verify `System Design/`. Record the route if detection falls back to `Data Structures & Algorithms`.
 - [ ] **Additional language labels:** verify the exact labels and extensions for each language intended to be supported in the release. Preserve earlier tested-language evidence without extrapolating it to every label.
 - [ ] **Folders from earlier versions:** create a disposable old-style folder for a title containing ` - ` or `:`, save that problem, and verify no duplicate folder is created.

@@ -289,7 +289,6 @@ async function handleTest() {
     return runUi(async revision => {
         const result = await send({ type: 'TEST_CONNECTION', settings: readFormSettings() });
         assertCurrent(revision);
-        element('github-token').value = '';
         showStatus(result.message);
     });
 }

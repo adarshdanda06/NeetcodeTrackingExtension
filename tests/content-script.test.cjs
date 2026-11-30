@@ -7,6 +7,57 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { contentFixture } = require('./helpers/extension-harness.cjs');
 
+test('Markdown preserves spacing within nested inline wrappers', () => {
+    const text = textContent => ({ nodeType: 3, textContent });
+    const element = (tagName, childNodes) => ({
+        nodeType: 1,
+        tagName,
+        childNodes,
+        textContent: childNodes.map(node => node.textContent).join(''),
+        classList: { contains: () => false },
+        querySelector: () => null,
+    });
+    const f = contentFixture();
+    for (const [tag, marker] of [
+        ['SPAN', ''],
+        ['STRONG', '**'],
+        ['B', '**'],
+        ['EM', '*'],
+        ['I', '*'],
+        ['A', ''],
+        ['DIV', ''],
+    ]) {
+        const wrapper = element(tag, [
+            text('Given '),
+            element('CODE', [text('nums')]),
+            text(', return '),
+            element('SPAN', [text('the '), element('CODE', [text('result')]), text('.')]),
+        ]);
+        const article = { childNodes: [element('P', [wrapper])] };
+        assert.equal(
+            f.context.formatArticleComponent('Example', article),
+            `# **Example**\n\n${marker}Given \`nums\`, return the \`result\`.${marker}`,
+            tag,
+        );
+        const adjacent = element(tag, [text('O('), element('CODE', [text('n')]), text(')')]);
+        assert.equal(
+            f.context.formatArticleComponent('Example', { childNodes: [element('P', [adjacent])] }),
+            `# **Example**\n\n${marker}O(\`n\`)${marker}`,
+            `${tag} must not add spaces between adjacent nodes`,
+        );
+        const padded = element(tag, [
+            text('\n Given '),
+            element('CODE', [text('nums')]),
+            text(' \n'),
+        ]);
+        assert.equal(
+            f.context.formatArticleComponent('Example', { childNodes: [element('P', [padded])] }),
+            `# **Example**\n\n${marker}Given \`nums\`${marker}`,
+            `${tag} must keep edge whitespace outside Markdown delimiters`,
+        );
+    }
+});
+
 test('language mapping covers supported languages and rejects unknown labels', () => {
     const f = contentFixture();
     const expected = {

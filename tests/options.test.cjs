@@ -184,6 +184,24 @@ test('Test connection does not save an unsaved token', async () => {
     assert.equal(f.worker.calls.length, 2);
     assert.match(f.node('settings-status').textContent, /Write permission is not verified/);
 });
+
+for (const existing of [false, true]) {
+    test(`Test connection preserves a ${existing ? 'replacement' : 'new'} token for Save`, async () => {
+        const worker = workerFixture();
+        if (existing) await configure(worker);
+        const f = await optionsFixture({ worker });
+        f.fill();
+        const candidate = 'synthetic-replacement-token';
+        f.node('github-token').value = candidate;
+        await f.context.handleTest();
+        assert.equal(f.node('github-token').value, candidate);
+        await f.context.handleSave({ preventDefault() {} });
+        assert.equal(f.node('github-token').value, '');
+        await f.context.handleUnlock();
+        assert.equal(worker.persisted.session.githubVaultSessionV1.token, candidate);
+        assert.equal(JSON.stringify(worker.persisted.local).includes(candidate), false);
+    });
+}
 for (const action of ['handleClear', 'handleLock']) {
     test(`late passkey creation after ${action} cannot start another prompt or save`, async () => {
         let finishCreate;
