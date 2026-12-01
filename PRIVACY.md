@@ -1,6 +1,6 @@
 # Privacy policy
 
-**NeetCode Tracking 2.0 · Updated November 27, 2026**
+**NeetCode Tracking 2.0 · Updated December 1, 2026**
 
 NeetCode Tracking saves your NeetCode solutions and problem descriptions to a GitHub repository you choose. It has no application backend, analytics, advertising, or data-sale functionality.
 
@@ -8,7 +8,7 @@ NeetCode Tracking saves your NeetCode solutions and problem descriptions to a Gi
 
 - **Connection settings:** your GitHub repository owner and name, personal access token, and committer name and email.
 - **Problem data:** the solution code, problem title and description, topic tags when available, category, and save date.
-- **Page context:** the NeetCode problem URL and tab information needed to associate a save with the correct problem. For toolbar saves, a local script reads the full Monaco editor model in the NeetCode page context without receiving credentials. For automatic saves, the extension observes NeetCode submission and GitHub-sync requests and temporarily holds submitted code in memory.
+- **Page context:** the NeetCode problem URL and tab information needed to associate a save with the correct problem. For toolbar saves, a local script reads the full Monaco editor model in the NeetCode page context without receiving credentials. For automatic saves, the extension observes NeetCode submission and GitHub-sync requests and temporarily holds submitted code in trusted extension session storage as well as memory to maintain save order.
 - **Vault information:** an encrypted token, passkey credential identifier, encryption metadata, and temporary unlock material. Your browser or passkey provider handles verification; the extension does not receive or store your PIN or biometric data.
 
 ## How information is used and shared
@@ -31,14 +31,14 @@ Connection settings and the encrypted token vault are stored locally using Chrom
 
 While unlocked, the plaintext token is kept in trusted extension session storage so saves can work without another verification prompt. Locking removes that unlocked session. Browser restarts and extension reloads or updates also clear the session. NeetCode content scripts do not receive the token or encryption key.
 
-Connection settings and the encrypted vault are not synced by the extension across devices. Solution code is held temporarily for a save rather than persisted as a local job history. The extension does not intentionally log tokens, unlock material, solution code, or GitHub response bodies.
+Connection settings and the encrypted vault are not synced by the extension across devices. Pending submission context and prepared solution snapshots are temporarily retained in trusted extension session storage for the FIFO queue. The queue is bounded to 128 entries and a conservative four-MiB snapshot budget. An unresolved automatic reservation expires 30 seconds after submission capture; successful syncs have a separate bounded extraction period, and ready snapshots can remain until earlier saves finish. Terminal entries release their solution data; cancelled submissions leave bounded code-derived SHA-256 fingerprints for late-match safety. These fingerprints contain no raw solution text, but allow equality checks; they survive Lock, Clear settings, repository changes and same-document navigation until the browser or extension session ends. Browser restarts and extension reloads clear this session state. The extension does not put the queue in durable local storage or sync it across devices. Worker restart recovery validates settings and page context and does not automatically replay an already-started publication. The extension does not intentionally log tokens, unlock material, solution code, or GitHub response bodies.
 
 Encryption does not protect an unlocked browser from malware or compromised extension code. Use a repository-restricted token with an expiration, and revoke it on GitHub if you suspect exposure.
 
 ## Your choices and deletion
 
-- **Lock** removes the unlocked token session and keeps your encrypted vault and connection settings.
-- **Clear settings** removes the connection settings, encrypted token vault, and unlocked session from the extension.
+- **Lock** removes the unlocked token session, cancels pending saves, and keeps your encrypted vault and connection settings.
+- **Clear settings** removes the connection settings, encrypted token vault, unlocked session, and pending save tasks from the extension. Code-derived cancellation fingerprints remain in trusted session storage until browser restart or extension reload so delayed requests cannot claim a new submission.
 - To invalidate a token, revoke it in GitHub's token settings. Clearing extension settings does not revoke it.
 - To remove a passkey, use your browser, operating system, or passkey provider's controls.
 - To remove saved files or commit history from GitHub, manage them on GitHub. Clearing extension settings does not delete remote files or existing commits.

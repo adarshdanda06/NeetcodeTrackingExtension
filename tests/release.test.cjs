@@ -10,6 +10,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
+const projectRoot = path.join(__dirname, '..');
+const manifest = JSON.parse(fs.readFileSync(path.join(projectRoot, 'manifest.json'), 'utf8'));
 
 const files = [
     'manifest.json',
@@ -27,7 +29,7 @@ const files = [
 ];
 const windowsOnly = { skip: process.platform !== 'win32' };
 
-function fixture(t, version = '2.0.0') {
+function fixture(t, version = manifest.version) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'neetcode-release-'));
     // One known temporary fixture directory; never remove a project directory.
     t.after(() => {
@@ -49,7 +51,9 @@ function fixture(t, version = '2.0.0') {
         JSON.stringify({ manifest_version: 3, version }),
     );
     fs.writeFileSync(path.join(root, 'development-only.txt'), 'Must not be packaged');
-    const zip = path.join(root, 'dist/neetcode-tracking-2.0.0.zip');
+    const zip = /^\d+(\.\d+){0,3}$/.test(version)
+        ? path.join(root, `dist/neetcode-tracking-${version}.zip`)
+        : null;
     const run = () =>
         spawnSync(
             'powershell.exe',
@@ -145,4 +149,20 @@ test('release allowlist includes every sized icon and excludes the source artwor
     const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
     for (const icon of Object.values(manifest.icons)) assert.ok(allowlist.includes(icon));
     assert.equal(allowlist.includes('icon.png'), false);
+});
+
+test('extension, package and lockfile versions describe the same release', () => {
+    const packageInfo = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'));
+    const lock = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package-lock.json'), 'utf8'));
+    assert.equal(
+        packageInfo.version,
+        manifest.version,
+        'Package version must match Chrome metadata',
+    );
+    assert.equal(lock.version, manifest.version, 'Lockfile root version must match the release');
+    assert.equal(
+        lock.packages[''].version,
+        manifest.version,
+        'Locked package must match the release',
+    );
 });

@@ -261,6 +261,7 @@ async function addContentToGitHub(
 ) {
     const payload = await buildUploadPayload(code, questionTitle, questionContent, language);
     if (pageUrl && location.href !== pageUrl) {
+        await cancelSave(uploadTicket);
         return {
             ok: false,
             error: {
@@ -502,6 +503,15 @@ function getCategory() {
 // - formatting markdown
 // - uploading to GitHub
 // - showing toast messages
+async function cancelSave(uploadTicket) {
+    if (!uploadTicket) return;
+    try {
+        await chrome.runtime.sendMessage({ type: 'CANCEL_SAVE', uploadTicket });
+    } catch {
+        /* An invalidated runtime cannot cancel; the worker deadline is the fallback. */
+    }
+}
+
 async function processAndUpload(
     code,
     source = 'auto',
@@ -578,6 +588,7 @@ async function processAndUpload(
             );
         }
     } catch (error) {
+        await cancelSave(uploadTicket);
         const failMessage =
             error?.code === 'CAPTURE_LANGUAGE_UNAVAILABLE'
                 ? 'Could not determine the submitted language. Click the extension to save the current editor instead.'
@@ -660,6 +671,7 @@ async function saveManual(message) {
             snapshot.language,
         );
     } catch (error) {
+        await cancelSave(message.uploadTicket);
         showToast(manualFailureMessage(error?.code), '#e74c3c');
     }
 }
@@ -707,6 +719,11 @@ if (globalThis.__neetcodeTrackingReceiver?.runtime !== chrome.runtime) {
                 message.uploadTicket,
                 pageUrl,
                 message.language ?? null,
+            );
+        } else if (message.type === 'SAVE_FINISHED') {
+            showToast(
+                message.unchanged ? 'Already saved, nothing to update.' : 'Saved in GitHub',
+                '#007bff',
             );
         } else if (message.type === 'MANUAL_TRIGGER') {
             if (message.pageUrl !== location.href) {

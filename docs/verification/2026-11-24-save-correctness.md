@@ -2,6 +2,8 @@
 
 Started November 24, 2026; reconciled November 29, 2026.
 
+Current release target as of December 1: [2.0.1](../releases/2.0.1.md). Results below remain dated evidence for the earlier checkout; current FIFO verification is recorded [separately](2026-11-30-fifo-reservations.md).
+
 Current automated result: `npm run format`, then `npm run check` — **192 tests: 188 passed, 0 failed, 4 Windows-only packaging tests skipped**. Prettier, ESLint and `git diff --check` passed. No new live browser or Windows packaging verification was performed during the November 29 changes.
 
 ## Recorded live evidence
@@ -53,4 +55,4 @@ Record the actual extension commit, Chrome/OS/provider versions, pass/fail and o
 
 ## Date policy
 
-Creation dates and commit-message dates remain UTC. Evening saves in New York can therefore use the following calendar date. This is an open preference decision, not an unreported date-conversion change. See the [follow-up tracker](../follow-ups.md) and [draft release notes](../releases/2.0.0.md) for outstanding limitations.
+Creation dates and commit-message dates remain UTC. Evening saves in New York can therefore use the following calendar date. This is an open preference decision, not an unreported date-conversion change. See the [follow-up tracker](../follow-ups.md) and [draft release notes](../releases/2.0.1.md) for outstanding limitations.

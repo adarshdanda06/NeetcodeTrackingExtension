@@ -8,11 +8,15 @@ const assert = require('node:assert/strict');
 const { backgroundFixture } = require('./helpers/extension-harness.cjs');
 const { configure } = require('./helpers/worker-harness.cjs');
 
+let executionSequence = 0;
+
 function capture(fixture, tabId, title, code, language = 'Python') {
     fixture.chrome.webRequest.onBeforeRequest.fire({
         tabId,
         frameId: 0,
         documentId: 'synthetic-problem-document',
+        requestId: `execute-${++executionSequence}`,
+        method: 'POST',
         url: 'https://neetcode.io/api/executeCodeFunctionHttp',
         requestBody: {
             raw: [
@@ -40,7 +44,12 @@ function beginSync(fixture, tabId, requestId = `sync-${tabId}`, functionId = 'co
                 {
                     bytes: new TextEncoder().encode(
                         JSON.stringify({
-                            data: { functionId, problemId: pending?.title, code: pending?.code },
+                            data: {
+                                functionId,
+                                problemId: pending?.title,
+                                code: pending?.code,
+                                language: pending?.language,
+                            },
                         }),
                     ).buffer,
                 },
@@ -206,7 +215,9 @@ test('question-to-history navigation preserves only the matching submitted-code 
                 raw: [
                     {
                         bytes: new TextEncoder().encode(
-                            JSON.stringify({ data: { functionId: 'commitToGitHub', ...data } }),
+                            JSON.stringify({
+                                data: { functionId: 'commitToGitHub', language: 'Python', ...data },
+                            }),
                         ).buffer,
                     },
                 ],
@@ -321,6 +332,7 @@ test('automatic commit and upload ticket cannot cross document boundaries', asyn
                         JSON.stringify({
                             data: {
                                 functionId: 'commitToGitHub',
+                                language: 'Python',
                                 problemId: 'two-sum',
                                 code: 'synthetic submission',
                             },
@@ -397,7 +409,7 @@ test('sync completion delivers its own captured submission rather than a later r
     assert.equal(saved.language, 'Python');
 });
 
-test('out-of-order sync responses cannot replace a newer successful submission', async () => {
+test('out-of-order sync responses deliver each captured submission without replacing either', async () => {
     const f = backgroundFixture();
     await configure(f);
     capture(f, 7, 'two-sum', 'submitted A', 'Python');
@@ -410,7 +422,10 @@ test('out-of-order sync responses cannot replace a newer successful submission',
         f.sent
             .filter(args => args[1].type === 'CODE_DATA')
             .map(args => [args[1].code, args[1].language]),
-        [['submitted B', 'JavaScript']],
+        [
+            ['submitted B', 'JavaScript'],
+            ['submitted A', 'Python'],
+        ],
     );
 });
 
@@ -433,14 +448,19 @@ test('failed or cancelled sync requests are discarded without replay', async () 
     await configure(f);
     capture(f, 7, 'two-sum', 'A');
     beginSync(f, 7, 'sync-A');
-    f.chrome.webRequest.onErrorOccurred.fire({ requestId: 'sync-A' });
+    f.chrome.webRequest.onErrorOccurred.fire({
+        requestId: 'sync-A',
+        tabId: 7,
+        documentId: 'synthetic-problem-document',
+        url: 'https://neetcode.io/api/githubFunctionHttp',
+    });
     await completeSync(f, 7, 'sync-A');
-    assert.equal(f.sent.length, 0);
+    assert.equal(f.sent.filter(([, message]) => message.type === 'CODE_DATA').length, 0);
     capture(f, 7, 'two-sum', 'B');
     beginSync(f, 7, 'sync-B');
     await f.request({ type: 'LOCK_VAULT' });
     await completeSync(f, 7, 'sync-B');
-    assert.equal(f.sent.length, 0);
+    assert.equal(f.sent.filter(([, message]) => message.type === 'CODE_DATA').length, 0);
 });
 
 async function assertTabRouting(transform) {
@@ -702,11 +722,16 @@ test('failed sync responses discard captures without starting automatic saves', 
             tabId: 7,
             url: 'https://neetcode.io/api/githubFunctionHttp',
             statusCode: status,
+            documentId: 'synthetic-problem-document',
             requestId,
         });
-        assert.equal(f.sent.length, 0);
+        assert.equal(f.sent.filter(([, message]) => message.type === 'CODE_DATA').length, 0);
         await release(f, 7);
-        assert.equal(f.sent.length, 0, 'Failed captures must not replay on a later success');
+        assert.equal(
+            f.sent.filter(([, message]) => message.type === 'CODE_DATA').length,
+            0,
+            'Failed captures must not replay on a later success',
+        );
     }
 });
 
@@ -715,12 +740,14 @@ test('chunked request bodies preserve code even when UTF-8 characters span chunk
     await configure(f);
     const code = 'return "café 問題"';
     const bytes = new TextEncoder().encode(
-        JSON.stringify({ data: { problemId: 'two-sum', rawCode: code } }),
+        JSON.stringify({ data: { problemId: 'two-sum', rawCode: code, language: 'Python' } }),
     );
     f.chrome.webRequest.onBeforeRequest.fire({
         tabId: 7,
         frameId: 0,
         documentId: 'synthetic-problem-document',
+        requestId: `execute-${++executionSequence}`,
+        method: 'POST',
         url: 'https://neetcode.io/api/executeCodeFunctionHttp',
         requestBody: { raw: Array.from(bytes, byte => ({ bytes: new Uint8Array([byte]).buffer })) },
     });
@@ -728,7 +755,7 @@ test('chunked request bodies preserve code even when UTF-8 characters span chunk
     assert.equal(f.sent.at(-1)[1].code, code);
 });
 
-test('malformed newer submissions cannot release an older capture', async () => {
+test('malformed newer submissions cannot discard a valid earlier capture', async () => {
     const f = backgroundFixture();
     await configure(f);
     capture(f, 7, 'two-sum', 'old code');
@@ -736,11 +763,13 @@ test('malformed newer submissions cannot release an older capture', async () => 
         tabId: 7,
         frameId: 0,
         documentId: 'synthetic-problem-document',
+        requestId: `execute-${++executionSequence}`,
+        method: 'POST',
         url: 'https://neetcode.io/api/executeCodeFunctionHttp',
         requestBody: { raw: [{ file: 'not-readable' }] },
     });
     await release(f, 7);
-    assert.equal(f.sent.length, 0);
+    assert.equal(f.sent.find(([, message]) => message.type === 'CODE_DATA')?.[1].code, 'old code');
 });
 
 test('automatic saves reconnect missing receivers once without replaying captured code', async () => {
@@ -889,7 +918,7 @@ const automaticSender = tabId => ({
     documentId: 'synthetic-problem-document',
 });
 
-test('a delayed automatic upload cannot overwrite a newer delivered and saved submission', async () => {
+test('a delayed older automatic payload publishes before a newer queued payload', async () => {
     const { workerFixture, payload } = require('./helpers/worker-harness.cjs');
     const { gitRepository } = require('./helpers/git-repository.cjs');
     const server = gitRepository();
@@ -897,13 +926,12 @@ test('a delayed automatic upload cannot overwrite a newer delivered and saved su
     await configure(f);
     const older = await deliveredAutomaticSave(f, 7, 'older synthetic code', 'old-sync');
     const newer = await deliveredAutomaticSave(f, 7, 'newer synthetic code', 'new-sync');
-    assert.equal((await f.request(capturedUpload(newer), automaticSender(7))).ok, true);
-    const calls = f.calls.length;
-    const stale = await f.request(capturedUpload(older), automaticSender(7));
-    assert.equal(stale.ok, false);
-    assert.equal(stale.error.code, 'SAVE_SUPERSEDED');
-    assert.equal(f.calls.length, calls, 'Reject stale tickets before GitHub access');
-    assert.equal(server.publications, 1);
+    const later = f.request(capturedUpload(newer), automaticSender(7));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(server.publications, 0, 'Newer code waits until the older capture is ready');
+    assert.equal((await f.request(capturedUpload(older), automaticSender(7))).ok, true);
+    assert.equal((await later).ok, true);
+    assert.equal(server.publications, 2);
     assert.equal(server.files[`${payload.category}/${payload.title}/solution.py`], newer.code);
     assert.equal(
         (await f.request(capturedUpload(older), automaticSender(7))).error.code,
@@ -911,7 +939,7 @@ test('a delayed automatic upload cannot overwrite a newer delivered and saved su
     );
 });
 
-test('a newer successful sync cancels an older upload before its ref publication', async () => {
+test('a newer successful sync preserves an older upload already preparing publication', async () => {
     const { workerFixture, payload } = require('./helpers/worker-harness.cjs');
     const { gitRepository } = require('./helpers/git-repository.cjs');
     const server = gitRepository();
@@ -927,34 +955,32 @@ test('a newer successful sync cancels an older upload before its ref publication
     });
     await configure(f);
     const older = await deliveredAutomaticSave(f, 7, 'older synthetic code', 'old-sync');
-    const stale = await f.request(capturedUpload(older), automaticSender(7));
-    assert.equal(stale.error.code, 'SAVE_SUPERSEDED');
-    assert.equal(server.publications, 0);
-    assert.equal(
-        server.writes.some(write => write.method === 'PATCH'),
-        false,
-    );
-    assert.deepEqual(server.files, {});
-    assert.equal((await f.request(capturedUpload(newer), automaticSender(7))).ok, true);
+    assert.equal((await f.request(capturedUpload(older), automaticSender(7))).ok, true);
     assert.equal(server.publications, 1);
+    assert.equal(server.files[`${payload.category}/${payload.title}/solution.py`], older.code);
+    assert.equal((await f.request(capturedUpload(newer), automaticSender(7))).ok, true);
+    assert.equal(server.publications, 2);
     assert.equal(server.files[`${payload.category}/${payload.title}/solution.py`], newer.code);
 });
 
-test('other tabs, failed syncs and manual saves do not supersede an automatic ticket', async () => {
+test('other tabs, failed syncs and manual saves retain their own FIFO reservations', async () => {
     const { payload } = require('./helpers/worker-harness.cjs');
     const f = backgroundFixture();
     await configure(f);
     const firstTab = await deliveredAutomaticSave(f, 7, 'first tab synthetic code', 'first-sync');
-    await deliveredAutomaticSave(f, 8, 'other tab synthetic code', 'other-sync');
+    const otherTab = await deliveredAutomaticSave(f, 8, 'other tab synthetic code', 'other-sync');
     capture(f, 7, 'two-sum', 'failed newer synthetic code');
     beginSync(f, 7, 'failed-sync');
     await completeSync(f, 7, 'failed-sync', 500);
     assert.equal((await f.request(capturedUpload(firstTab), automaticSender(7))).ok, true);
+    assert.equal((await f.request(capturedUpload(otherTab), automaticSender(8))).ok, true);
     await f.chrome.action.onClicked.fire({ id: 7, url: automaticSender(7).url });
     const manual = f.sent.at(-1)[1];
-    await deliveredAutomaticSave(f, 7, 'new automatic synthetic code', 'next-sync');
+    const next = await deliveredAutomaticSave(f, 7, 'new automatic synthetic code', 'next-sync');
+    const later = f.request(capturedUpload(next), automaticSender(7));
     const manualUpload = { type: 'UPLOAD_PROBLEM', uploadTicket: manual.uploadTicket, payload };
     assert.equal((await f.request(manualUpload, automaticSender(7))).ok, true);
+    assert.equal((await later).ok, true);
 });
 
 test('a newer sync during an already-sent publication does not misreport the published save as cancelled', async () => {

@@ -5,7 +5,7 @@
     "extension_pages": "script-src 'self'; object-src 'self'; form-action 'none'; base-uri 'none'"
   },
   "name": "NeetCode Tracking 2.0",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Save NeetCode solutions and problem notes to GitHub with encrypted token storage and PIN-assisted unlock.",
   "icons": {
     "16": "icon-16.png",

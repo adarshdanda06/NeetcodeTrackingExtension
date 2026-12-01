@@ -2,7 +2,7 @@
 
 Date: November 27, 2026.
 
-November 29 reconciliation: individual observed/user-confirmed scenarios are now checked in the [current verification checklist](2026-11-24-save-correctness.md). The sections below retain their original timing and evidence; new recovery, notification, browser-policy and packaging changes have automated evidence only. See the [draft release notes](../releases/2.0.0.md).
+November 29 reconciliation: individual observed/user-confirmed scenarios are now checked in the [current verification checklist](2026-11-24-save-correctness.md). The sections below retain their original timing and evidence; new recovery, notification, browser-policy and packaging changes have automated evidence only. December 1 release target: see the [2.0.1 draft release notes](../releases/2.0.1.md); historical observations below do not certify that candidate.
 
 ## Report and observed evidence
 

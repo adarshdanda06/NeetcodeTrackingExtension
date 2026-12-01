@@ -96,7 +96,10 @@ test('manual saves use the language captured with the editor model rather than a
 test('a missing submitted language never falls back to the current language selector', async () => {
     const f = fixture({ ok: true });
     await f.context.processAndUpload('def solve(): pass', 'auto', 'ticket', null, null);
-    assert.equal(f.messages.length, 0);
+    assert.deepEqual(
+        f.messages.map(message => message.type),
+        ['CANCEL_SAVE'],
+    );
     assert.match(f.context.toasts.at(-1).message, /submitted language.*Click the extension/);
 });
 
@@ -220,7 +223,7 @@ test('manual trigger refuses a different problem before reading editor contents'
     assert.equal(f.messages.length, 0);
 });
 
-test('navigation during extraction stops the upload before contacting the worker', async () => {
+test('navigation during extraction cancels the reservation without sending an upload', async () => {
     const f = fixture({ ok: true });
     const pageUrl = 'https://neetcode.io/problems/two-sum';
     f.context.location = { href: pageUrl };
@@ -236,7 +239,10 @@ test('navigation during extraction stops the upload before contacting the worker
         pageUrl,
     );
     assert.equal(result.error.code, 'PAGE_CHANGED');
-    assert.equal(f.messages.length, 0);
+    assert.deepEqual(
+        f.messages.map(message => message.type),
+        ['CANCEL_SAVE'],
+    );
 });
 
 test('automatic trigger refuses captured code belonging to a different problem', () => {
@@ -378,7 +384,7 @@ test('failed complete-model capture stops manual saves without uploading partial
     });
     assert.deepEqual(
         f.messages.map(message => message.type),
-        ['GET_EDITOR_CODE'],
+        ['GET_EDITOR_CODE', 'CANCEL_SAVE'],
     );
     assert.match(f.context.toasts.at(-1).message, /Could not read the complete editor code/);
 });

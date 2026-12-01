@@ -1,6 +1,6 @@
 {
   "name": "neetcode-tracking-extension",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "private": true,
   "description": "Chrome extension that saves NeetCode solutions and problem notes to GitHub.",
   "license": "MIT",

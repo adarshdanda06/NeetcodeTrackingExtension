@@ -1,6 +1,6 @@
 # Follow-up tracker
 
-Updated November 29, 2026. Open entries record decisions or verification still needed; they are not confirmed defects unless stated.
+Updated December 1, 2026. Open entries record decisions or verification still needed; they are not confirmed defects unless stated.
 
 | ID | Finding | Status | Next step |
 | --- | --- | --- | --- |
@@ -26,3 +26,9 @@ November 29 fixes also add blocked-save notification recovery, runtime-object re
 Final-review ticket follow-up: automatic tickets now carry their submission sequence and are checked during upload preparation and before publication. Synthetic regressions reproduce and prevent an older delayed upload replacing a newer solution. An already-dispatched publication cannot be undone; real overlapping-submission verification remains pending.
 
 Final-review Options follow-up: native exceptions are no longer trusted based on their `code` property. Only fixed messages from the worker response path or locally defined transport failures are tagged for display. Native enrollment/unlock errors, local code impersonation and malformed/transport replies have regression coverage; actual provider-failure/browser verification remains pending.
+
+## FIFO policy update — November 30
+
+The superseded-ticket notes above describe the earlier policy. [FIFO reservations](verification/2026-11-30-fifo-reservations.md) now preserve both valid snapshots in request order, with immediate failure cancellation and a 30-second missing-sync fallback. Matching includes captured language and rejects ambiguous submissions. Queue restoration and connected-handler coverage are automated; current installed-browser acceptance, Windows packaging execution and required GitHub status-check configuration remain pending.
+
+December 1 review follow-up: code-derived cancellation fingerprints now survive Lock/Unlock, settings changes, navigation away/back and worker restart so an old sync cannot claim a newer identical submission. Regression cases include adjacent distinguishable/new-document saves. Current release metadata targets 2.0.1; browser acceptance remains pending.

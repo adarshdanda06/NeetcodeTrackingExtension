@@ -2,7 +2,7 @@
 
 Save your NeetCode solutions and problem descriptions to your own GitHub repository, directly from Chrome.
 
-Version **2.0.0** adds an extension settings page, encrypted GitHub token storage, and PIN-assisted unlock. Set up your connection in the browser—no configuration files or source edits required.
+Version **2.0.1** adds ordered save reservations and regression safeguards to the extension settings page, encrypted GitHub token storage, and PIN-assisted unlock introduced in the earlier release. Set up your connection in the browser—no configuration files or source edits required. See the [2.0.1 release notes](docs/releases/2.0.1.md) for verification status and pending browser checks.
 
 ## Features
 
@@ -34,7 +34,14 @@ When updating an unpacked installation, keep the project in the same folder and 
 ## Connect your GitHub repository
 
 1. Create or choose a repository for your solutions. Initialize a new repository with a README or another commit before saving problems.
-2. Open [GitHub's fine-grained token settings](https://github.com/settings/personal-access-tokens) and create a token. Select only your intended repository, grant **Contents: Read and write**, and choose an expiration. Organization repositories may require approval.
+2. Open [GitHub's fine-grained token settings](https://github.com/settings/personal-access-tokens), create a token, and choose an expiration. Configure access as follows:
+
+   - **Repository access:** only the selected repository.
+   - **Repository permissions — Metadata:** Read-only.
+   - **Repository permissions — Contents:** Read and write.
+   - **User permissions:** none; no user permissions are needed.
+
+   Organization repositories may require approval.
 3. Enter the following in the extension's settings:
 
    | Field | What to enter |
@@ -84,9 +91,17 @@ Category detection uses an explicit `system-design` URL path segment or a same-o
 
 Automatic capture runs only after NeetCode's submitted-code GitHub commit operation (`commitToGitHub`) completes with a successful HTTP status (2xx). Status polling, settings requests and historical-submission syncs do not trigger it. Failed commit responses discard the captured submission. This requires NeetCode's built-in GitHub integration to be configured; running or submitting code alone does not guarantee this trigger. The toolbar save works independently of that integration. Both paths reconnect missing page receivers without refreshing the editor; only readiness probes are retried, never a delivered save.
 
-Each sync request keeps the code and language captured when that request starts. A later run does not replace an in-flight submission, and an older sync completion does not replace a newer successful sync. Automatic saves use the recorded request language rather than the current selector. If that language is missing, no files are saved; use the toolbar to capture the current editor instead. In-flight sync associations expire after two minutes and are discarded on request errors, navigation, or settings/lock changes.
+Saves use one FIFO queue across tabs, with no permanent priority for automatic or toolbar saves. A submission reserves its position when its execution request starts, capturing the exact submitted code and language. A toolbar click reserves its position immediately and reads the editor without waiting for earlier saves. Ready snapshots publish in reservation order. For example, submitting a solution, adding a comment, and clicking the toolbar saves the submitted version first and the commented version second. Identical snapshots create no redundant commit.
 
-Automatic captures can follow NeetCode's submission-results transition between Question and Submissions for the same problem, including a numeric `submissionIndex` change. Other query parameters and the fragment must remain unchanged, and the commit request must match the captured problem ID and code. Switching problems or loading a new document cancels the capture. Upload tickets are invalidated on every URL change and newly issued tickets and delivery remain bound to the exact current URL. A stale automatic message rejected by the page shows a retry toast. The [automatic-save investigation](docs/verification/2026-11-27-automatic-trigger.md) records live evidence and remaining checks.
+An automatic reservation becomes eligible only after its matching `commitToGitHub` request completes with a successful HTTP status (2xx). Execution or sync transport errors and unsuccessful HTTP responses cancel it immediately. The intermediate `callableFunctionHttp` response does not trigger saving. The worker does not inspect execution response bodies or independently establish an Accepted verdict; NeetCode's own integration determines which submissions it syncs. Ordinary Run requests use a different endpoint and do not reserve saves. SQL automatic capture is not supported by this execution hook; use the toolbar for SQL.
+
+If there is no definitive sync outcome within **30 seconds from submission capture**, the reservation is cancelled and later ready saves proceed. A late completion never revives a cancelled reservation. Successful syncs get a separate bounded extraction period; ready snapshots do not expire while waiting for earlier saves. Failed editor or description extraction cancels its reservation. GitHub failures report a fixed error and allow the next save to proceed without automatically retrying or reordering the failed version.
+
+Matching uses the problem ID, captured code, language, tab, and document, then binds the association to the sync request ID. Concurrent identical submissions without enough information to distinguish them are rejected with a toolbar-retry message. Cancelled captures leave bounded code-derived fingerprints rather than solution text to reject ambiguous late matches. This document-scoped history survives Lock, Clear settings, repository changes, same-document navigation and worker restart. If that safety history reaches its bound, automatic matching stops until browser restart or extension reload; toolbar saves remain available. The extension never substitutes the current language selector or a newer execution for an earlier submission.
+
+The queue is limited to 128 entries and a conservative four-MiB snapshot budget. Prepared solution snapshots and pending submission context are temporarily retained in trusted extension session storage so worker suspension can preserve ordering. They are not written to local disk storage by the extension or synced to another device. Browser restarts and extension reloads clear session storage. On worker restart, restored work is checked against the settings version, current URL and original document; expired work is dropped. A save that was already being published is not replayed automatically because its remote outcome may be uncertain. Pending extraction may expire instead of being replayed.
+
+Automatic captures can follow supported same-problem Question/Submissions route transitions, including numeric `submissionIndex` changes. Leaving the problem, loading a new document, closing the tab, or changing settings/lock state cancels affected unpublished work. Already-dispatched GitHub publication cannot be recalled. Merely selecting another tab does not cancel its saves. See the [FIFO verification checklist](docs/verification/2026-11-30-fifo-reservations.md).
 
 ## Unlocking and security
 
@@ -108,7 +123,7 @@ Connection settings are stored locally, not synced across devices. The extension
 | Permission or access | Purpose |
 | --- | --- |
 | `scripting` | Reconnect the page script on already-open NeetCode tabs and read the complete Monaco editor model for toolbar saves |
-| `storage` | Store connection settings, the encrypted token, and the unlocked session |
+| `storage` | Store connection settings, the encrypted token, the unlocked session, and temporary FIFO save context |
 | `webRequest` | Observe NeetCode submission and GitHub-sync events for automatic capture, and document navigations to cancel stale captures |
 | `neetcode.io` | Extract the problem description and solution |
 | `api.github.com` | Authenticate and save files to your repository |
@@ -170,6 +185,8 @@ npm install          # once, to install Prettier and ESLint
 npm run check        # format check, lint, and the test suite
 ```
 
+GitHub Actions runs checks on Linux and Windows, then builds an allowlisted ZIP on Windows. Configure required status checks in GitHub repository settings to enforce these checks before merging; adding the workflow alone does not configure branch protection.
+
 Individual scripts:
 
 | Script | What it does |
@@ -191,7 +208,7 @@ node --check options.js
 git diff --check
 ```
 
-See the [documentation index](docs/README.md) for implementation and verification details, the [reconciled browser checklist](docs/verification/2026-11-24-save-correctness.md) for remaining live checks, and the [draft release notes](docs/releases/2.0.0.md) for current release limitations. Compatibility fixtures under `tests/fixtures/` are separate test extensions and do not configure the main extension.
+See the [documentation index](docs/README.md) for implementation and verification details, the [reconciled browser checklist](docs/verification/2026-11-24-save-correctness.md) for remaining live checks, and the [draft release notes](docs/releases/2.0.1.md) for current release limitations. Compatibility fixtures under `tests/fixtures/` are separate test extensions and do not configure the main extension.
 
 For distribution, include only `manifest.json`, `background.js`, `vault-crypto.js`, `content-script.js`, `options.html`, `options.js`, `options.css`, `icon-16.png`, `icon-32.png`, `icon-48.png`, `icon-128.png`, and `LICENSE`. Do not package the entire working directory or include credential files.
 
@@ -205,7 +222,7 @@ npm run check
 npm run release
 ```
 
-The script reads the version from `manifest.json` and creates `dist/neetcode-tracking-2.0.0.zip` for version 2.0.0. `manifest.json` and the other allowlisted files sit directly at the archive root, ready for Chrome Web Store upload. No tests, documentation, dependencies or local configuration are included. A successful rebuild replaces the ZIP for the same version; a packaging failure preserves the previous ZIP. Packaging does not publish or upload anything.
+The script reads the version from `manifest.json` and creates `dist/neetcode-tracking-2.0.1.zip` for version 2.0.1. `manifest.json` and the other allowlisted files sit directly at the archive root, ready for Chrome Web Store upload. No tests, documentation, dependencies or local configuration are included. A successful rebuild replaces the ZIP for the same version; a packaging failure preserves the previous ZIP. Packaging does not publish or upload anything.
 
 You can also run the script directly from the project root with `powershell.exe -NoProfile -File .\scripts\package-release.ps1`. Windows PowerShell 5.1 is sufficient; no additional packaging dependencies are required. Release-packaging tests run on Windows and are skipped on other operating systems.
 

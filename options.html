@@ -75,9 +75,12 @@
           aria-describedby="token-hint"
         />
         <p id="token-hint" class="hint">
-          Use a fine-grained token restricted to this repository, with Contents read/write and an
-          expiration. Save encrypts a new token using a passkey and locks the vault; use Unlock with
-          PIN afterward. Test connection does not save it.
+          Use a fine-grained personal access token with an expiration:<br />
+          <strong>Repository access:</strong> only the selected repository.<br />
+          <strong>Repository permissions:</strong> Metadata: Read-only; Contents: Read and write.<br />
+          <strong>User permissions:</strong> none; no user permissions are needed.<br />
+          Save encrypts a new token using a passkey and locks the vault; use Unlock with PIN
+          afterward. Test connection does not save it.
         </p>
         <label for="committer-name">Committer name</label>
         <input

@@ -24,7 +24,18 @@ const GITHUB_API_VERSION = '2022-11-28';
 const EXTENSION_ORIGIN = chrome.runtime.getURL('').replace(/\/$/, '');
 const pendingCodeByTab = {};
 const syncCapturesByRequestId = new Map();
-const latestSuccessfulSyncByTab = new Map();
+const SAVE_QUEUE_KEY = 'saveReservationsV1';
+const SAVE_DEADLINE_MS = 30000;
+const saveReservations = [];
+const retiredCaptures = [];
+const saveWaiters = new Map();
+const matchingRequests = new Map();
+const pendingRetirements = new Set();
+let drainingSaves = false;
+let queueTimer;
+let queuePersistence = Promise.resolve();
+let queueStored = false;
+let matchingBlocked = false;
 let captureSequence = 0;
 const navigationByTab = new Map();
 const pendingCeremonies = new Map();
@@ -78,7 +89,12 @@ const ERROR_MESSAGES = {
     NETWORK_ERROR: 'Could not connect to GitHub. Check your connection.',
     TIMEOUT: 'GitHub did not respond in time. Try again.',
     SETTINGS_CHANGED: 'Settings or lock state changed. Try the action again.',
-    SAVE_SUPERSEDED: 'A newer automatic save replaced this one. This save was cancelled.',
+    SAVE_CANCELLED: 'This save was cancelled. Click the extension to save the current editor.',
+    SAVE_UNCONFIRMED:
+        'A previous save could not be confirmed. Check your repository before saving again.',
+    SAVE_EXPIRED: 'Automatic save timed out. Click the extension to save the current editor.',
+    SAVE_AMBIGUOUS: 'Could not match this submission safely. Click the extension to save it.',
+    SAVE_QUEUE_FULL: 'Too many saves are waiting. Wait before saving again.',
     PAGE_UNAVAILABLE:
         'Could not connect to the NeetCode page. Check that the extension has access to neetcode.io, then try again. Your code has not been changed.',
     PAGE_CHANGED:
@@ -161,7 +177,8 @@ function invalidatePendingWork() {
     pendingCeremonies.clear();
     uploadTickets.clear();
     syncCapturesByRequestId.clear();
-    latestSuccessfulSyncByTab.clear();
+    matchingRequests.clear();
+    cancelReservations(() => true, 'SETTINGS_CHANGED');
     for (const tabId of Object.keys(pendingCodeByTab)) delete pendingCodeByTab[tabId];
     for (const controller of activeRequests) controller.abort();
 }
@@ -265,24 +282,376 @@ async function getUnlockedSettings() {
     };
 }
 
-function checkAutomaticSave(tabId, sequence) {
-    if (sequence !== null && latestSuccessfulSyncByTab.get(tabId) !== sequence) {
-        fail('SAVE_SUPERSEDED');
+// Reservations are separate from operationQueue: waiting for a webRequest event must
+// never hold the mutex used to process Options messages or actual GitHub writes.
+const restorationRevision = settingsRevision;
+const saveQueueReady = storageReady
+    .then(async available => {
+        if (!available) return;
+        const stored = (await chrome.storage.session.get(SAVE_QUEUE_KEY))[SAVE_QUEUE_KEY];
+        if (!stored || stored.version !== 1 || !Array.isArray(stored.entries)) return;
+        queueStored = true;
+        // History belongs to the browser document/session, not the credential generation.
+        // Load it even when settings or Lock have invalidated every saved task.
+        matchingBlocked ||= stored.matchingBlocked === true;
+        for (const retired of stored.retired || []) rememberRetiredFingerprint(retired);
+        const record = await readRecord();
+        if (
+            !record ||
+            stored.generation !== record.recordGeneration ||
+            stored.sessionGeneration !== record.sessionGeneration
+        ) {
+            await retireRestoredCaptures(stored.entries);
+            return;
+        }
+        const restored = [];
+        for (const entry of stored.entries.slice(0, 128)) {
+            if (!entry || typeof entry.id !== 'string' || !Number.isInteger(entry.tabId)) continue;
+            // A worker may have died after dispatching publication. Never blindly replay it.
+            if (entry.state === 'saving') {
+                rememberCancelledCapture(entry.capture, entry.tabId);
+                void notifySave(entry, 'SAVE_UNCONFIRMED');
+                continue;
+            }
+            if (!['waiting', 'capturing', 'ready'].includes(entry.state)) continue;
+            if ((navigationByTab.get(entry.tabId) || 0) !== 0) continue;
+            try {
+                const tab = await chrome.tabs.get(entry.tabId);
+                if (!entry.pageUrl || tab.url !== entry.pageUrl || !entry.documentId) continue;
+                const response = await sendToTab(
+                    entry.tabId,
+                    { type: 'PAGE_READY' },
+                    entry.documentId,
+                );
+                if (response?.ready !== true) continue;
+            } catch {
+                continue;
+            }
+            restored.push(entry);
+        }
+        // Settings/lock and navigation events can arrive during the async probes.
+        // Nothing from the old snapshot may be installed after those invalidations.
+        if (settingsRevision !== restorationRevision) {
+            await retireRestoredCaptures(stored.entries);
+            return;
+        }
+        const valid = restored.filter(entry => (navigationByTab.get(entry.tabId) || 0) === 0);
+        for (const entry of stored.entries) {
+            if (!valid.includes(entry)) rememberCancelledCapture(entry.capture, entry.tabId);
+        }
+        for (const entry of valid) {
+            entry.revision = settingsRevision;
+            entry.restored = true;
+            if (entry.authorization) entry.authorization.revision = settingsRevision;
+            if (entry.capture) {
+                entry.capture.pageUrl = Promise.resolve(entry.pageUrl);
+                entry.capture.initialBinding = { pending: false, destinations: [] };
+                entry.capture.reservationId = entry.id;
+                entry.capture.navigation = navigationByTab.get(entry.tabId) || 0;
+                pendingCodeByTab[entry.tabId] = entry.capture;
+                if (entry.capture.syncRequestId) {
+                    syncCapturesByRequestId.set(entry.capture.syncRequestId, entry.capture);
+                }
+            }
+            if (entry.ticketKey && entry.authorization) {
+                uploadTickets.set(entry.ticketKey, entry.authorization);
+            }
+        }
+        saveReservations.unshift(...valid);
+        // New events can reserve while the restore probes are pending. Preserve FIFO
+        // while enforcing the same aggregate admission limits after the merge.
+        while (saveReservations.length > 128 || queueByteSize() > 4 * 1048576) {
+            cancelReservation(saveReservations.pop(), 'SAVE_QUEUE_FULL');
+        }
+        await Promise.all([...pendingRetirements]);
+    })
+    .catch(() => {
+        storageBlocked = true;
+    });
+void saveQueueReady.then(() => {
+    expireSaveReservations();
+});
+
+function reservation(id) {
+    return saveReservations.find(entry => entry.id === id);
+}
+
+function persistSaveQueue() {
+    queuePersistence = queuePersistence
+        .then(async () => {
+            await saveQueueReady;
+            await ensureStorage();
+            const record = await readRecord();
+            // Cancellation may occur during the settings read or another digest wait.
+            // Publish no checkpoint between deleting a capture and recording its history.
+            while (pendingRetirements.size) {
+                await Promise.all([...pendingRetirements]);
+            }
+            if (!saveReservations.length && !retiredCaptures.length && !matchingBlocked) {
+                if (queueStored) {
+                    await storageAction(() => chrome.storage.session.remove(SAVE_QUEUE_KEY));
+                }
+                queueStored = false;
+                return;
+            }
+            const entries = saveReservations.map(entry => {
+                const { capture, ...rest } = entry;
+                return {
+                    ...rest,
+                    ...(capture
+                        ? { capture: { ...capture, pageUrl: undefined, initialBinding: undefined } }
+                        : {}),
+                };
+            });
+            await storageAction(() =>
+                chrome.storage.session.set({
+                    [SAVE_QUEUE_KEY]: {
+                        version: 1,
+                        generation: record?.recordGeneration,
+                        sessionGeneration: record?.sessionGeneration,
+                        entries,
+                        retired: retiredCaptures.map(entry => ({ ...entry })),
+                        matchingBlocked,
+                    },
+                }),
+            );
+            queueStored = true;
+        })
+        .catch(() => {
+            storageBlocked = true;
+            for (const entry of saveReservations) {
+                saveWaiters.get(entry.id)?.(publicError({ publicCode: 'STORAGE_UNAVAILABLE' }));
+            }
+            saveWaiters.clear();
+            saveReservations.length = 0;
+        });
+    return queuePersistence;
+}
+
+function queueByteSize(extra) {
+    return new TextEncoder().encode(JSON.stringify([saveReservations, extra])).byteLength;
+}
+
+function reserveSave(tabId, automatic = false) {
+    expireSaveReservations();
+    if (saveReservations.length >= 128) fail('SAVE_QUEUE_FULL');
+    const entry = {
+        id: VaultCrypto.pack(VaultCrypto.random(16)),
+        tabId,
+        automatic,
+        created: Date.now(),
+        deadline: Date.now() + SAVE_DEADLINE_MS,
+        state: automatic ? 'waiting' : 'capturing',
+        revision: settingsRevision,
+    };
+    saveReservations.push(entry);
+    scheduleQueueDeadline();
+    return entry;
+}
+
+function scheduleQueueDeadline() {
+    if (queueTimer !== undefined) clearTimeout(queueTimer);
+    const deadlines = saveReservations
+        .filter(entry => entry.deadline !== null)
+        .map(entry => entry.deadline);
+    if (!deadlines.length) return;
+    queueTimer = setTimeout(
+        expireSaveReservations,
+        Math.max(0, Math.min(...deadlines) - Date.now()),
+    );
+    queueTimer?.unref?.(); // Node harness only; browsers return numeric timer IDs.
+}
+
+async function notifySave(entry, code) {
+    await sendToTab(
+        entry.tabId,
+        { type: 'SAVE_BLOCKED', error: publicError({ publicCode: code }).error },
+        entry.documentId,
+    ).catch(() => {});
+}
+
+function rememberRetiredFingerprint(retired) {
+    if (
+        retiredCaptures.some(
+            entry =>
+                entry.tabId === retired.tabId &&
+                entry.documentId === retired.documentId &&
+                entry.fingerprint === retired.fingerprint,
+        )
+    ) {
+        return;
+    }
+    if (retiredCaptures.length >= 128) {
+        matchingBlocked = true;
+        return;
+    }
+    retiredCaptures.push(retired);
+}
+
+function rememberCancelledCapture(capture, tabId) {
+    if (!capture) return;
+    const pending = captureFingerprint(capture)
+        .then(fingerprint => {
+            rememberRetiredFingerprint({ tabId, documentId: capture.documentId, fingerprint });
+        })
+        .catch(() => {
+            matchingBlocked = true;
+        })
+        .finally(() => {
+            pendingRetirements.delete(pending);
+            void persistSaveQueue();
+        });
+    pendingRetirements.add(pending);
+}
+
+async function retireRestoredCaptures(entries) {
+    for (const entry of entries) rememberCancelledCapture(entry?.capture, entry?.tabId);
+    await Promise.all([...pendingRetirements]);
+}
+
+function retireCapture(entry) {
+    if (!entry.capture) return;
+    // All cancellation paths leave document-scoped history, including credential
+    // changes and navigation. A late retry may have a different request ID.
+    if (entry.state === 'cancelled') rememberCancelledCapture(entry.capture, entry.tabId);
+    if (pendingCodeByTab[entry.tabId]?.reservationId === entry.id) {
+        delete pendingCodeByTab[entry.tabId];
+    }
+    if (entry.capture.syncRequestId) {
+        syncCapturesByRequestId.delete(entry.capture.syncRequestId);
+        matchingRequests.delete(entry.capture.syncRequestId);
+    }
+    delete entry.capture;
+}
+
+function cancelReservation(entry, code = 'SAVE_CANCELLED', notify = true) {
+    if (!entry || entry.state === 'cancelled') return;
+    if (entry.publicationStarted) code = 'SAVE_UNCONFIRMED';
+    entry.state = 'cancelled';
+    entry.errorCode = code;
+    entry.deadline = null;
+    retireCapture(entry);
+    delete entry.payload;
+    delete entry.sender;
+    if (entry.ticketKey) uploadTickets.delete(entry.ticketKey);
+    saveWaiters.get(entry.id)?.(publicError({ publicCode: code }));
+    saveWaiters.delete(entry.id);
+    if (notify) void notifySave(entry, code);
+}
+
+function cancelReservations(predicate, code) {
+    for (const entry of saveReservations) if (predicate(entry)) cancelReservation(entry, code);
+    void persistSaveQueue();
+    void drainSaveQueue();
+}
+
+function expireSaveReservations() {
+    for (const entry of saveReservations) {
+        if (entry.deadline !== null && Date.now() >= entry.deadline) {
+            cancelReservation(entry, 'SAVE_EXPIRED');
+        }
+    }
+    scheduleQueueDeadline();
+    void persistSaveQueue();
+    void drainSaveQueue();
+}
+
+async function drainSaveQueue() {
+    await saveQueueReady;
+    if (drainingSaves) return;
+    drainingSaves = true;
+    try {
+        while (saveReservations.length) {
+            const entry = saveReservations[0];
+            if (entry.state === 'cancelled') {
+                saveReservations.shift();
+                continue;
+            }
+            if (entry.state !== 'ready') break;
+            entry.state = 'saving';
+            await persistSaveQueue();
+            let result;
+            try {
+                result = await serialize(() =>
+                    uploadProblem(
+                        entry.payload,
+                        entry.revision,
+                        null,
+                        entry.sender,
+                        entry.authorization,
+                    ),
+                );
+            } catch (error) {
+                result = publicError(error);
+            }
+            saveWaiters.get(entry.id)?.(result);
+            saveWaiters.delete(entry.id);
+            if (entry.restored) {
+                if (result.ok) {
+                    void sendToTab(
+                        entry.tabId,
+                        { type: 'SAVE_FINISHED', unchanged: result.unchanged },
+                        entry.documentId,
+                    ).catch(() => {});
+                } else void notifySave(entry, result.error.code);
+            }
+            retireCapture(entry);
+            if (saveReservations[0] === entry) saveReservations.shift();
+            await persistSaveQueue();
+        }
+    } finally {
+        drainingSaves = false;
+        scheduleQueueDeadline();
     }
 }
 
-async function issueUploadTicket(
-    tabId,
-    pageUrl = null,
-    documentId = null,
-    automaticSequence = null,
-) {
+async function queueUpload(payload, revision, uploadTicket, sender) {
+    await saveQueueReady;
+    await ensureStorage();
+    const settings = await getUnlockedSettings();
+    checkRevision(revision);
+    const ticket = consumeUploadTicket(uploadTicket, sender, settings);
+    const entry = reservation(ticket.reservationId);
+    if (!entry || entry.state !== 'capturing') fail('SAVE_CANCELLED');
+    try {
+        validateUploadPayload(payload);
+    } catch (error) {
+        cancelReservation(entry, 'INVALID_UPLOAD', false);
+        void drainSaveQueue();
+        throw error;
+    }
+    entry.payload = structuredClone(payload);
+    entry.sender = {
+        id: sender.id,
+        url: sender.url,
+        origin: sender.origin,
+        frameId: sender.frameId,
+        documentId: sender.documentId,
+        tab: { id: sender.tab.id, url: sender.tab.url },
+    };
+    entry.documentId = sender.documentId || entry.documentId;
+    if (queueByteSize(payload) > 4 * 1048576) {
+        cancelReservation(entry, 'SAVE_QUEUE_FULL', false);
+        void persistSaveQueue();
+        void drainSaveQueue();
+        fail('SAVE_QUEUE_FULL');
+    }
+    entry.authorization = ticket;
+    entry.state = 'ready';
+    entry.deadline = null;
+    const result = new Promise(resolve => saveWaiters.set(entry.id, resolve));
+    await persistSaveQueue();
+    void drainSaveQueue();
+    return result;
+}
+
+async function issueUploadTicket(tabId, pageUrl = null, documentId = null, reservationId = null) {
     const revision = settingsRevision;
     const navigation = navigationByTab.get(tabId) || 0;
     const settings = await getUnlockedSettings();
     checkRevision(revision);
     if (navigation !== (navigationByTab.get(tabId) || 0)) fail('PAGE_CHANGED');
-    checkAutomaticSave(tabId, automaticSequence);
+    if (reservationId && !reservation(reservationId)) fail('SAVE_CANCELLED');
     for (const [key, entry] of uploadTickets) {
         if (entry.expires < Date.now()) uploadTickets.delete(key);
     }
@@ -292,7 +661,7 @@ async function issueUploadTicket(
         tabId,
         pageUrl,
         documentId,
-        automaticSequence,
+        reservationId,
         revision,
         vaultId: settings.vaultId,
         sessionGeneration: settings.sessionGeneration,
@@ -315,7 +684,13 @@ function consumeUploadTicket(ticket, sender, settings) {
     }
     if (entry.pageUrl && entry.pageUrl !== (sender.tab.url || sender.url)) fail('PAGE_CHANGED');
     if (entry.documentId && entry.documentId !== sender.documentId) fail('PAGE_CHANGED');
-    checkAutomaticSave(entry.tabId, entry.automaticSequence);
+    const pending = reservation(entry.reservationId);
+    if (!pending || pending.state === 'cancelled') fail('SAVE_CANCELLED');
+    if (pending.deadline !== null && Date.now() >= pending.deadline) {
+        cancelReservation(pending, 'SAVE_EXPIRED', false);
+        void drainSaveQueue();
+        fail('SAVE_EXPIRED');
+    }
     return entry;
 }
 
@@ -700,15 +1075,26 @@ function githubSha(response, expectedStatus = 201) {
     return response.data.sha;
 }
 
-async function uploadProblem(payload, revision, uploadTicket, sender) {
+async function uploadProblem(payload, revision, uploadTicket, sender, authorization = null) {
     validateUploadPayload(payload);
     const settings = await getUnlockedSettings();
     checkRevision(revision);
-    const ticket = consumeUploadTicket(uploadTicket, sender, settings);
+    const ticket = authorization || consumeUploadTicket(uploadTicket, sender, settings);
+    if (
+        ticket.vaultId !== settings.vaultId ||
+        ticket.sessionGeneration !== settings.sessionGeneration
+    ) {
+        fail('SETTINGS_CHANGED');
+    }
+    const checkSave = () => {
+        const entry = reservation(ticket.reservationId);
+        if (!entry || entry.state === 'cancelled') fail(entry?.errorCode || 'SAVE_CANCELLED');
+    };
     const repo = repositoryPath(settings);
     const request = async (path, method = 'GET', body, refUpdate = false) => {
         checkRevision(revision);
-        checkAutomaticSave(ticket.tabId, ticket.automaticSequence);
+        checkSave();
+        if (method === 'PATCH') reservation(ticket.reservationId).publicationStarted = true;
         const response = await githubRequest(
             settings,
             `${repo}${path}`,
@@ -717,7 +1103,7 @@ async function uploadProblem(payload, revision, uploadTicket, sender) {
             refUpdate,
         );
         // Recheck across network waits, but do not label an already-published PATCH cancelled.
-        if (method !== 'PATCH') checkAutomaticSave(ticket.tabId, ticket.automaticSequence);
+        if (method !== 'PATCH') checkSave();
         return response;
     };
     const repository = await request('');
@@ -1047,7 +1433,16 @@ async function handleMessage(message, sender, revision) {
         case 'GET_EDITOR_CODE':
             return getEditorCode(sender, message.pageUrl, revision);
         case 'UPLOAD_PROBLEM':
-            return uploadProblem(message.payload, revision, message.uploadTicket, sender);
+            return queueUpload(message.payload, revision, message.uploadTicket, sender);
+        case 'CANCEL_SAVE': {
+            const ticket = uploadTickets.get(message.uploadTicket);
+            if (ticket?.tabId !== sender.tab.id) fail('UNAUTHORIZED');
+            consumeUploadTicket(message.uploadTicket, sender, await getUnlockedSettings());
+            cancelReservation(reservation(ticket.reservationId), 'SAVE_CANCELLED', false);
+            void persistSaveQueue();
+            void drainSaveQueue();
+            return { ok: true };
+        }
         case 'OPEN_SETTINGS':
             await chrome.runtime.openOptionsPage();
             return { ok: true };
@@ -1058,7 +1453,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const type = message?.type;
     if (
         !OPTIONS_OPERATIONS.has(type) &&
-        !['UPLOAD_PROBLEM', 'OPEN_SETTINGS', 'GET_EDITOR_CODE'].includes(type)
+        !['UPLOAD_PROBLEM', 'OPEN_SETTINGS', 'GET_EDITOR_CODE', 'CANCEL_SAVE'].includes(type)
     ) {
         return false;
     }
@@ -1086,9 +1481,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     // Lock/clear invalidate active and queued operations immediately, before waiting.
     if (type === 'LOCK_VAULT' || type === 'CLEAR_SETTINGS') invalidatePendingWork();
     const revision = settingsRevision;
-    serialize(() => handleMessage(message, sender, revision)).then(sendResponse, error =>
-        sendResponse(publicError(error)),
-    );
+    const execute = () => handleMessage(message, sender, revision);
+    const result = ['UPLOAD_PROBLEM', 'GET_EDITOR_CODE', 'CANCEL_SAVE'].includes(type)
+        ? execute()
+        : serialize(execute);
+    result.then(sendResponse, error => sendResponse(publicError(error)));
     return true;
 });
 
@@ -1115,128 +1512,204 @@ function readRequestData(details) {
     return parsed?.data || parsed;
 }
 
+function requestEndpoint(details, endpoint) {
+    try {
+        return new URL(details.url).pathname === `/api/${endpoint}`;
+    } catch {
+        return false;
+    }
+}
+
+function submissionLanguage(value) {
+    if (typeof value !== 'string') return null;
+    const language = value.trim().toLowerCase();
+    const aliases = {
+        python3: 'python',
+        javascript: 'javascript',
+        js: 'javascript',
+        ts: 'typescript',
+        'c++': 'cpp',
+        'c#': 'csharp',
+        golang: 'go',
+        'f#': 'fsharp',
+        shell: 'bash',
+    };
+    return aliases[language] || language;
+}
+
+async function captureFingerprint(capture) {
+    return VaultCrypto.pack(
+        new Uint8Array(
+            await crypto.subtle.digest(
+                'SHA-256',
+                new TextEncoder().encode(
+                    JSON.stringify([
+                        capture.title,
+                        submissionLanguage(capture.language),
+                        capture.code,
+                    ]),
+                ),
+            ),
+        ),
+    );
+}
+
+async function matchSubmission(details, data) {
+    await saveQueueReady;
+    expireSaveReservations();
+    const candidates = saveReservations.filter(
+        entry =>
+            entry.state === 'waiting' &&
+            entry.capture &&
+            !entry.capture.syncRequestId &&
+            entry.tabId === details.tabId &&
+            entry.capture.documentId === details.documentId &&
+            entry.capture.title === data.problemId &&
+            entry.capture.code === data.code &&
+            (!submissionLanguage(data.language) ||
+                !submissionLanguage(entry.capture.language) ||
+                submissionLanguage(entry.capture.language) === submissionLanguage(data.language)),
+    );
+    if (!candidates.length) return;
+    await Promise.all([...pendingRetirements]);
+    const originalCapture = candidates[0].capture;
+    if (!originalCapture) return;
+    const fingerprint = await captureFingerprint(originalCapture);
+    if (candidates[0].capture !== originalCapture || candidates[0].state !== 'waiting') return;
+    const retired = retiredCaptures.some(
+        entry =>
+            entry.tabId === details.tabId &&
+            entry.documentId === details.documentId &&
+            entry.fingerprint === fingerprint,
+    );
+    if (
+        !submissionLanguage(data.language) ||
+        !submissionLanguage(candidates[0].capture.language) ||
+        candidates.length !== 1 ||
+        retired ||
+        matchingBlocked
+    ) {
+        for (const entry of candidates) cancelReservation(entry, 'SAVE_AMBIGUOUS');
+        void persistSaveQueue();
+        void drainSaveQueue();
+        return;
+    }
+    const entry = candidates[0];
+    if (
+        entry.state !== 'waiting' ||
+        !entry.capture ||
+        entry.capture.syncRequestId ||
+        Date.now() >= entry.deadline
+    ) {
+        return;
+    }
+    entry.capture.syncRequestId = details.requestId;
+    syncCapturesByRequestId.set(details.requestId, entry.capture);
+    await persistSaveQueue();
+}
+
 chrome.webRequest.onBeforeRequest.addListener(
     details => {
         if (details.type === 'main_frame' && details.tabId >= 0) {
             discardTabCaptures(details.tabId);
             return;
         }
-        if (details.url.includes('githubFunctionHttp')) {
-            // This endpoint also serves polling, settings and historical syncs.
-            // Only a submitted-code commit may consume the pending capture.
-            let data;
+        if (details.frameId !== 0 || details.tabId < 0 || !details.documentId) return;
+        if (requestEndpoint(details, 'githubFunctionHttp')) {
             try {
-                data = readRequestData(details);
-                if (details.method !== 'POST' || data?.functionId !== 'commitToGitHub') {
+                const data = readRequestData(details);
+                if (
+                    details.method !== 'POST' ||
+                    data?.functionId !== 'commitToGitHub' ||
+                    typeof details.requestId !== 'string'
+                ) {
                     return;
                 }
+                if (
+                    matchingRequests.has(details.requestId) ||
+                    syncCapturesByRequestId.has(details.requestId)
+                ) {
+                    return;
+                }
+                if (matchingRequests.size >= 128) return;
+                const matching = matchSubmission(details, data).catch(() => {});
+                matchingRequests.set(details.requestId, matching);
             } catch {
-                return;
+                /* Malformed requests never release a reservation. */
             }
-            const stored = pendingCodeByTab[details.tabId];
-            if (
-                !stored ||
-                details.frameId !== 0 ||
-                details.documentId !== stored.documentId ||
-                data.problemId !== stored.title ||
-                data.code !== stored.code
-            ) {
-                return;
-            }
-            delete pendingCodeByTab[details.tabId];
-            if (typeof details.requestId !== 'string') return;
-            for (const [id, capture] of syncCapturesByRequestId) {
-                if (Date.now() - capture.started > 120000) syncCapturesByRequestId.delete(id);
-            }
-            if (syncCapturesByRequestId.size >= 128) {
-                syncCapturesByRequestId.delete(syncCapturesByRequestId.keys().next().value);
-            }
-            syncCapturesByRequestId.set(details.requestId, {
-                ...stored,
-                tabId: details.tabId,
-                started: Date.now(),
-            });
             return;
         }
-        if (details.url.includes('executeCodeFunctionHttp')) {
+        if (!requestEndpoint(details, 'executeCodeFunctionHttp')) return;
+        try {
+            const data = readRequestData(details);
             if (
-                details.frameId !== 0 ||
-                typeof details.documentId !== 'string' ||
-                !details.documentId
+                typeof data?.problemId !== 'string' ||
+                !data.problemId ||
+                typeof data.rawCode !== 'string' ||
+                new TextEncoder().encode(data.rawCode).byteLength > 1048576
             ) {
                 return;
             }
-            delete pendingCodeByTab[details.tabId];
-            if (details.requestBody && details.requestBody.raw) {
-                try {
-                    const data = readRequestData(details);
-
-                    const title = data.problemId;
-                    const code = data.rawCode;
-                    const language =
-                        typeof data.language === 'string'
-                            ? data.language
-                            : typeof data.lang === 'string'
-                              ? data.lang
-                              : null;
-                    if (typeof title !== 'string' || !title || typeof code !== 'string') return;
-
-                    if (details.tabId >= 0) {
-                        // Store safely per tab
-                        const navigation = navigationByTab.get(details.tabId) || 0;
-                        const initialBinding = { pending: true, destinations: [] };
-                        // Bind to Chrome's actual page URL, not NeetCode's backend problem ID.
-                        const pageUrl = chrome.tabs
-                            .get(details.tabId)
-                            .then(tab => {
-                                const currentNavigation = navigationByTab.get(details.tabId) || 0;
-                                const destination = initialBinding.destinations[0];
-                                const key = submissionRouteKey(tab.url);
-                                // A destination-only result cannot establish the original page.
-                                const provenTransition =
-                                    initialBinding.destinations.length === 1 &&
-                                    currentNavigation === navigation + 1 &&
-                                    tab.url !== destination &&
-                                    key &&
-                                    key === submissionRouteKey(destination);
-                                return (navigation === currentNavigation || provenTransition) &&
-                                    isProblemSender({
-                                        id: chrome.runtime.id,
-                                        tab,
-                                        url: tab.url,
-                                        frameId: 0,
-                                    })
-                                    ? tab.url
-                                    : null;
-                            })
-                            .catch(() => null)
-                            .finally(() => {
-                                initialBinding.pending = false;
-                            });
-                        pendingCodeByTab[details.tabId] = {
-                            initialBinding,
-                            documentId: details.documentId,
-                            title,
-                            code,
-                            language,
-                            navigation,
-                            pageUrl,
-                            sequence: ++captureSequence,
-                        };
-                    }
-                } catch {
-                    /* Ignore incomplete or malformed request bodies. */
-                }
+            if (queueByteSize(data.rawCode) > 4 * 1048576) fail('SAVE_QUEUE_FULL');
+            const entry = reserveSave(details.tabId, true);
+            entry.documentId = details.documentId;
+            const navigation = navigationByTab.get(details.tabId) || 0;
+            const initialBinding = { pending: true, destinations: [] };
+            const capture = {
+                initialBinding,
+                tabId: details.tabId,
+                documentId: details.documentId,
+                title: data.problemId,
+                code: data.rawCode,
+                language: data.language ?? data.lang ?? null,
+                navigation,
+                sequence: ++captureSequence,
+                reservationId: entry.id,
+                executionRequestId: details.requestId,
+            };
+            entry.capture = capture;
+            capture.pageUrl = chrome.tabs
+                .get(details.tabId)
+                .then(tab => {
+                    const currentNavigation = navigationByTab.get(details.tabId) || 0;
+                    const destination = initialBinding.destinations[0];
+                    const key = submissionRouteKey(tab.url);
+                    const provenTransition =
+                        initialBinding.destinations.length === 1 &&
+                        currentNavigation === navigation + 1 &&
+                        tab.url !== destination &&
+                        key &&
+                        key === submissionRouteKey(destination);
+                    return (navigation === currentNavigation || provenTransition) &&
+                        isProblemSender({ id: chrome.runtime.id, tab, url: tab.url, frameId: 0 })
+                        ? tab.url
+                        : null;
+                })
+                .catch(() => null)
+                .finally(() => {
+                    initialBinding.pending = false;
+                });
+            pendingCodeByTab[details.tabId] = capture;
+            void capture.pageUrl.then(pageUrl => {
+                if (!pageUrl) cancelReservation(entry, 'PAGE_CHANGED');
+                entry.pageUrl = pageUrl;
+                void persistSaveQueue();
+                void drainSaveQueue();
+            });
+        } catch (error) {
+            if (error.publicCode) {
+                void notifySave(
+                    { tabId: details.tabId, documentId: details.documentId },
+                    error.publicCode,
+                );
             }
         }
     },
-    {
-        urls: ['https://neetcode.io/*'],
-    },
+    { urls: ['https://neetcode.io/*'] },
     ['requestBody'],
 );
 
-function sendToTab(tabId, message, documentId = null) {
+async function sendToTab(tabId, message, documentId = null) {
     return chrome.tabs.sendMessage(tabId, message, {
         frameId: 0,
         ...(documentId ? { documentId } : {}),
@@ -1277,42 +1750,70 @@ async function ensurePageReceiver(tabId, documentId = null) {
     fail('PAGE_UNAVAILABLE');
 }
 
+async function failObservedRequest(details) {
+    await saveQueueReady;
+    await matchingRequests.get(details.requestId);
+    for (const entry of saveReservations) {
+        if (
+            entry.capture &&
+            entry.tabId === details.tabId &&
+            entry.documentId === details.documentId &&
+            (entry.capture.syncRequestId === details.requestId ||
+                entry.capture.executionRequestId === details.requestId)
+        ) {
+            cancelReservation(entry, 'SAVE_CANCELLED');
+        }
+    }
+    matchingRequests.delete(details.requestId);
+    void persistSaveQueue();
+    void drainSaveQueue();
+}
+
 chrome.webRequest.onCompleted.addListener(
     async details => {
-        if (!details.url.includes('githubFunctionHttp')) return;
-
-        const tabId = details.tabId;
-        if (tabId < 0) return;
-
-        const stored = syncCapturesByRequestId.get(details.requestId);
-        syncCapturesByRequestId.delete(details.requestId);
-        if (
-            !stored ||
-            stored.tabId !== tabId ||
-            details.documentId !== stored.documentId ||
-            !(details.statusCode >= 200 && details.statusCode < 300) ||
-            Date.now() - stored.started > 120000
-        ) {
+        if (!(details.statusCode >= 200 && details.statusCode < 300)) {
+            await failObservedRequest(details);
             return;
         }
-        if (stored.sequence <= (latestSuccessfulSyncByTab.get(tabId) || 0)) return;
-        latestSuccessfulSyncByTab.set(tabId, stored.sequence);
+        if (!requestEndpoint(details, 'githubFunctionHttp')) return;
+        await saveQueueReady;
+        await matchingRequests.get(details.requestId);
+        matchingRequests.delete(details.requestId);
+        const stored = syncCapturesByRequestId.get(details.requestId);
+        if (!stored || stored.tabId !== details.tabId || details.documentId !== stored.documentId) {
+            return;
+        }
+        syncCapturesByRequestId.delete(details.requestId);
+        const entry = reservation(stored.reservationId);
+        if (!entry || entry.state !== 'waiting') return;
+        if (Date.now() >= entry.deadline) {
+            cancelReservation(entry, 'SAVE_EXPIRED');
+            void drainSaveQueue();
+            return;
+        }
+        entry.state = 'capturing';
+        // Upstream success met the30s deadline; extraction has its own bounded wait.
+        entry.deadline = Date.now() + SAVE_DEADLINE_MS;
         try {
             const pageUrl = await stored.pageUrl;
-            if (!pageUrl || stored.navigation !== (navigationByTab.get(tabId) || 0)) {
+            if (!pageUrl || stored.navigation !== (navigationByTab.get(details.tabId) || 0)) {
                 fail('PAGE_CHANGED');
             }
             const uploadTicket = await issueUploadTicket(
-                tabId,
+                details.tabId,
                 pageUrl,
                 stored.documentId,
-                stored.sequence,
+                entry.id,
             );
-            await ensurePageReceiver(tabId, stored.documentId);
-            if (stored.navigation !== (navigationByTab.get(tabId) || 0)) fail('PAGE_CHANGED');
-            if (latestSuccessfulSyncByTab.get(tabId) !== stored.sequence) return;
+            entry.ticketKey = uploadTicket;
+            entry.authorization = uploadTickets.get(uploadTicket);
+            await persistSaveQueue();
+            await ensurePageReceiver(details.tabId, stored.documentId);
+            if (stored.navigation !== (navigationByTab.get(details.tabId) || 0)) {
+                fail('PAGE_CHANGED');
+            }
             const response = await sendToTab(
-                tabId,
+                details.tabId,
                 {
                     type: 'CODE_DATA',
                     title: stored.title,
@@ -1323,46 +1824,49 @@ chrome.webRequest.onCompleted.addListener(
                 },
                 stored.documentId,
             );
-            // The receiver explains stale-page rejection; never retry a delivered save.
-            if (response?.reason === 'PAGE_CHANGED') return;
+            if (response?.reason === 'PAGE_CHANGED') {
+                cancelReservation(entry, 'PAGE_CHANGED', false);
+                void persistSaveQueue();
+                void drainSaveQueue();
+                return;
+            }
             if (response?.accepted !== true) fail('PAGE_UNAVAILABLE');
         } catch (error) {
             if (
                 ['VAULT_LOCKED', 'NOT_CONFIGURED', 'STORAGE_UNAVAILABLE'].includes(error.publicCode)
             ) {
-                // An update invalidates receivers as well as the unlocked session.
-                // Recover only the notification path; never extract or upload while blocked.
-                await ensurePageReceiver(tabId, stored.documentId).catch(() => {});
+                await ensurePageReceiver(details.tabId, stored.documentId).catch(() => {});
             }
-            await sendToTab(
-                tabId,
-                {
-                    type: 'SAVE_BLOCKED',
-                    error: publicError(error).error,
-                },
-                stored.documentId,
-            ).catch(() => {});
+            cancelReservation(entry, error.publicCode || 'PAGE_UNAVAILABLE');
+            void persistSaveQueue();
+            void drainSaveQueue();
         }
+        scheduleQueueDeadline();
     },
     { urls: ['https://neetcode.io/api/*'] },
 );
 
 chrome.webRequest.onErrorOccurred.addListener(
-    details => {
-        syncCapturesByRequestId.delete(details.requestId);
-    },
+    details => failObservedRequest(details).catch(() => {}),
     { urls: ['https://neetcode.io/api/*'] },
 );
 
 chrome.action.onClicked.addListener(async tab => {
     lastActionNotice = '';
+    let entry;
     try {
         if (!isProblemSender({ id: chrome.runtime.id, tab, url: tab.url, frameId: 0 })) {
             lastActionNotice = 'Open a NeetCode problem page, then click the extension to save it.';
             await chrome.runtime.openOptionsPage();
             return;
         }
-        const uploadTicket = await issueUploadTicket(tab.id, tab.url);
+        entry = reserveSave(tab.id);
+        entry.pageUrl = tab.url;
+        await saveQueueReady;
+        const uploadTicket = await issueUploadTicket(tab.id, tab.url, null, entry.id);
+        entry.ticketKey = uploadTicket;
+        entry.authorization = uploadTickets.get(uploadTicket);
+        await persistSaveQueue();
         await ensurePageReceiver(tab.id);
         const response = await sendToTab(tab.id, {
             type: 'MANUAL_TRIGGER',
@@ -1372,6 +1876,9 @@ chrome.action.onClicked.addListener(async tab => {
         if (response?.reason === 'PAGE_CHANGED') fail('PAGE_CHANGED');
         if (response?.accepted !== true) throw new Error('Save delivery was not acknowledged');
     } catch (error) {
+        cancelReservation(entry, error.publicCode || 'SAVE_CANCELLED', false);
+        void persistSaveQueue();
+        void drainSaveQueue();
         lastActionNotice = error.publicCode
             ? ERROR_MESSAGES[error.publicCode]
             : 'The save could not be confirmed. Check your repository before trying again.';
@@ -1381,8 +1888,9 @@ chrome.action.onClicked.addListener(async tab => {
 
 chrome.tabs.onRemoved.addListener(tabId => {
     delete pendingCodeByTab[tabId];
-    navigationByTab.delete(tabId);
-    latestSuccessfulSyncByTab.delete(tabId);
+    navigationByTab.set(tabId, (navigationByTab.get(tabId) || 0) + 1);
+    void saveQueueReady.then(() => navigationByTab.delete(tabId));
+    cancelReservations(entry => entry.tabId === tabId, 'PAGE_CHANGED');
     for (const [id, capture] of syncCapturesByRequestId) {
         if (capture.tabId === tabId) syncCapturesByRequestId.delete(id);
     }
@@ -1412,7 +1920,7 @@ function submissionRouteKey(value) {
     }
 }
 
-function rebindSubmissionCapture(capture, pageUrl, navigation, tabId) {
+function rebindSubmissionCapture(capture, pageUrl, navigation, _tabId) {
     // Shared with a sync association created before the initial lookup resolves.
     if (capture.initialBinding.pending && capture.initialBinding.destinations.length < 2) {
         capture.initialBinding.destinations.push(pageUrl);
@@ -1426,11 +1934,16 @@ function rebindSubmissionCapture(capture, pageUrl, navigation, tabId) {
         const boundUrl = key && key === submissionRouteKey(pageUrl) ? pageUrl : null;
         if (!boundUrl) {
             // Release cancelled solution data without deleting a newer capture.
-            if (pendingCodeByTab[tabId] === capture) delete pendingCodeByTab[tabId];
+            cancelReservation(reservation(capture.reservationId), 'PAGE_CHANGED');
+            void persistSaveQueue();
+            void drainSaveQueue();
             for (const [id, stored] of syncCapturesByRequestId) {
                 if (stored === capture) syncCapturesByRequestId.delete(id);
             }
         }
+        const entry = reservation(capture.reservationId);
+        if (entry) entry.pageUrl = boundUrl;
+        void persistSaveQueue();
         return boundUrl;
     });
 }
@@ -1438,7 +1951,7 @@ function rebindSubmissionCapture(capture, pageUrl, navigation, tabId) {
 function discardTabCaptures(tabId) {
     navigationByTab.set(tabId, (navigationByTab.get(tabId) || 0) + 1);
     delete pendingCodeByTab[tabId];
-    latestSuccessfulSyncByTab.delete(tabId);
+    cancelReservations(entry => entry.tabId === tabId, 'PAGE_CHANGED');
     for (const [id, capture] of syncCapturesByRequestId) {
         if (capture.tabId === tabId) syncCapturesByRequestId.delete(id);
     }
@@ -1453,14 +1966,16 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
     if (change.url) {
         navigationByTab.set(tabId, (navigationByTab.get(tabId) || 0) + 1);
         const navigation = navigationByTab.get(tabId);
-        if (pendingCodeByTab[tabId]) {
-            rebindSubmissionCapture(pendingCodeByTab[tabId], change.url, navigation, tabId);
-        }
-        for (const capture of syncCapturesByRequestId.values()) {
-            if (capture.tabId === tabId) {
-                rebindSubmissionCapture(capture, change.url, navigation, tabId);
+        for (const entry of saveReservations) {
+            if (entry.tabId !== tabId) continue;
+            if (entry.state === 'waiting' && entry.capture) {
+                rebindSubmissionCapture(entry.capture, change.url, navigation, tabId);
+            } else {
+                cancelReservation(entry, 'PAGE_CHANGED');
             }
         }
+        void persistSaveQueue();
+        void drainSaveQueue();
     }
     if (change.url || change.status === 'loading') {
         for (const [ticket, entry] of uploadTickets) {
