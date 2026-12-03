@@ -1,39 +1,34 @@
 {
-    "manifest_version": 3,
-    "name": "Neetcode Tracking Extension",
-    "version": "1.0.0",
-    "description": "A Chrome extension to track and write your Neetcode solutions to GitHub repository",
-    "icons": {
-        "16": "icon.png",
-        "32": "icon.png",
-        "48": "icon.png",
-        "128": "icon.png"
-    },
-    "permissions": [
-      "activeTab",
-      "storage",
-      "scripting",
-      "webRequest"
-    ],
-    "host_permissions": [
-      "https://api.github.com/*",
-      "<all_urls>"
-    ],
-    "content_scripts": [
-        {
-          "matches": ["<all_urls>"],
-          "js": ["content-script.js", "config.js"],
-          "run_at": "document_start",
-          "all_frames": true
-        }
-    ],
-    "web_accessible_resources": [
-      {
-        "resources": ["config.js"],
-        "matches": ["<all_urls>"]
-      }
-    ],
-    "background": {
-      "service_worker": "background.js"
+  "manifest_version": 3,
+  "minimum_chrome_version": "156",
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; form-action 'none'; base-uri 'none'"
+  },
+  "name": "NeetCode Tracking 2.0",
+  "version": "2.0.1",
+  "description": "Save NeetCode solutions and problem notes to GitHub with encrypted token storage and PIN-assisted unlock.",
+  "icons": {
+    "16": "icon-16.png",
+    "32": "icon-32.png",
+    "48": "icon-48.png",
+    "128": "icon-128.png"
+  },
+  "permissions": ["storage", "scripting", "webRequest"],
+  "host_permissions": ["https://api.github.com/*", "https://neetcode.io/*"],
+  "content_scripts": [
+    {
+      "matches": ["https://neetcode.io/*"],
+      "js": ["content-script.js"],
+      "run_at": "document_start",
+      "all_frames": false
     }
+  ],
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {}
 }
